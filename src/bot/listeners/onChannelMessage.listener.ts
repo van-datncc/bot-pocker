@@ -18,6 +18,9 @@ export class ListenerChannelMessage {
           case '$':
             await this.commandBase.execute(content, message);
             break;
+          case '!':
+            await this.commandBase.execute(content, message);
+            break;
           default:
             return;
         }
