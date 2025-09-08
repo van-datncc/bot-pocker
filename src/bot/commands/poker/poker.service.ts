@@ -40,6 +40,10 @@ export interface Game {
   bigBlind: number;
   isActive: boolean;
   hasRaiseInRound: boolean; // Track if anyone has raised in current round
+
+  // --- NEW: điều phối vòng cược ---
+  lastAggressorIndex: number | null; // người raise/bet gần nhất trong round
+  toActIds: string[]; // danh sách playerId còn phải hành động trước khi đóng round
 }
 
 export interface GameResult {
@@ -806,6 +810,8 @@ ${playerStatusList}
       bigBlind: this.BIG_BLIND,
       isActive: true,
       hasRaiseInRound: false,
+      lastAggressorIndex: null,
+      toActIds: [],
     };
 
     try {
@@ -900,6 +906,11 @@ ${playerStatusList}
     game.pot += amount;
     game.currentBet = totalBet;
 
+    // --- NEW: đánh dấu bet/raise & reset người cần hành động
+    game.hasRaiseInRound = true;
+    game.lastAggressorIndex = game.currentPlayerIndex;
+    this.setToActAfterRaise(game, playerId);
+
     await this.saveGameToDatabase(game);
     await this.moveToNextPlayer(game);
 
@@ -942,6 +953,10 @@ ${playerStatusList}
     game.currentBet = toTotal;
     game.hasRaiseInRound = true; // Mark that someone has raised in this round
 
+    // --- NEW: ghi nhận aggressor & bắt mọi người khác phải hành động lại
+    game.lastAggressorIndex = game.currentPlayerIndex;
+    this.setToActAfterRaise(game, playerId);
+
     await this.saveGameToDatabase(game);
     await this.moveToNextPlayer(game);
 
@@ -980,6 +995,9 @@ ${playerStatusList}
     game.pot += actualCall;
 
     await this.saveGameToDatabase(game);
+
+    // --- NEW: người chơi này đã hành động xong ở round hiện tại
+    this.removeFromToAct(game, playerId);
 
     // Xóa turn message ID khi người chơi đã hành động
     const gameKey = `${game.clanId}_${game.channelId}`;
@@ -1026,6 +1044,9 @@ ${playerStatusList}
     // Check không làm gì cả, chỉ chuyển lượt
     await this.saveGameToDatabase(game);
 
+    // --- NEW ---
+    this.removeFromToAct(game, playerId);
+
     // Xóa turn message ID khi người chơi đã hành động
     const gameKey = `${game.clanId}_${game.channelId}`;
     this.turnMessageIds.delete(gameKey);
@@ -1059,6 +1080,9 @@ ${playerStatusList}
 
     await this.saveGameToDatabase(game);
 
+    // --- NEW ---
+    this.removeFromToAct(game, playerId);
+
     // Xóa turn message ID khi người chơi đã hành động
     const gameKey = `${game.clanId}_${game.channelId}`;
     this.turnMessageIds.delete(gameKey);
@@ -1070,86 +1094,47 @@ ${playerStatusList}
 
   private async moveToNextPlayer(game: Game): Promise<void> {
     const gameKey = `${game.clanId}_${game.channelId}`;
-
-    // Clear timeout hiện tại
     this.clearTurnTimeout(gameKey);
 
-    // Nếu chỉ còn 1 người chưa fold, kết thúc hand sớm
-    const notFolded = game.players.filter((p) => !p.hasFolded);
-    if (notFolded.length === 1) {
-      const winner = notFolded[0];
+    // 1) Nếu chỉ còn 1 người chưa fold => kết thúc hand sớm
+    let activePlayers = game.players.filter((p) => !p.hasFolded);
+    if (activePlayers.length === 1) {
+      const winner = activePlayers[0];
       await this.awardPotAndRotate(game, [winner.id]);
       return;
     }
 
-    // Tìm người chơi tiếp theo
-    let nextPlayerIndex = (game.currentPlayerIndex + 1) % game.players.length;
-    let looped = false;
-
-    // Tìm người chơi có thể hành động tiếp theo
-    while (true) {
-      const nextPlayer = game.players[nextPlayerIndex];
-
-      // Nếu đã quay một vòng về người đầu tiên
-      if (nextPlayerIndex === game.currentPlayerIndex && looped) {
-        // Tất cả người chơi đã hành động, chuyển sang round tiếp theo
-        await this.advanceToNextRound(game);
+    // 2) Tự động fold những người KHÔNG ĐỦ tiền để call mức cược hiện tại
+    const insufficient = activePlayers.filter(
+      (p) => p.chips < game.currentBet - p.currentBet,
+    );
+    if (insufficient.length > 0) {
+      await this.handleInsufficientFunds(game);
+      // đồng bộ toActIds
+      for (const p of insufficient) this.removeFromToAct(game, p.id);
+      // cập nhật danh sách active sau khi fold
+      activePlayers = game.players.filter((p) => !p.hasFolded);
+      if (activePlayers.length === 1) {
+        const winner = activePlayers[0];
+        await this.awardPotAndRotate(game, [winner.id]);
         return;
-      }
-
-      // Nếu người chơi có thể hành động
-      if (!nextPlayer.hasFolded) {
-        // Kiểm tra xem có phải tất cả người chơi đã match current bet chưa
-        const activePlayers = game.players.filter((p) => !p.hasFolded);
-        const allMatched = activePlayers.every(
-          (p) => p.currentBet === game.currentBet,
-        );
-
-        // Kiểm tra xem có người chơi nào không đủ tiền để call không
-        const hasInsufficientFunds = activePlayers.some(
-          (p) => p.chips < game.currentBet - p.currentBet,
-        );
-
-        if (allMatched) {
-          // Preflop: cần quay một vòng hoàn chỉnh hoặc có raise
-          // Flop/Turn/River: chỉ cần tất cả đã match current bet
-          if (game.round === 'preflop') {
-            if (game.hasRaiseInRound || looped) {
-              await this.advanceToNextRound(game);
-              return;
-            }
-          } else {
-            // Flop, Turn, River: chuyển round ngay khi tất cả đã match
-            await this.advanceToNextRound(game);
-            return;
-          }
-        }
-
-        // Nếu có người chơi không đủ tiền để call, tự động fold và chuyển round
-        if (hasInsufficientFunds) {
-          await this.handleInsufficientFunds(game);
-          await this.advanceToNextRound(game);
-          return;
-        }
-
-        // Nếu đã quay một vòng và tất cả đã match, chuyển round
-        if (looped && allMatched) {
-          await this.advanceToNextRound(game);
-          return;
-        }
-
-        // Chuyển lượt cho người chơi này
-        game.currentPlayerIndex = nextPlayerIndex;
-        await this.saveGameToDatabase(game);
-        await this.sendTurnActionButtons(game);
-        return;
-      }
-
-      nextPlayerIndex = (nextPlayerIndex + 1) % game.players.length;
-      if (nextPlayerIndex === game.currentPlayerIndex) {
-        looped = true;
       }
     }
+
+    // 3) Kiểm tra điều kiện đóng round:
+    const allMatched = activePlayers.every(
+      (p) => p.currentBet === game.currentBet,
+    );
+    if (game.toActIds.length === 0 && allMatched) {
+      await this.advanceToNextRound(game);
+      return;
+    }
+
+    // 4) Chuyển lượt cho người TIẾP THEO còn phải hành động
+    const nextIdx = this.findNextActorIndex(game, game.currentPlayerIndex);
+    game.currentPlayerIndex = nextIdx;
+    await this.saveGameToDatabase(game);
+    await this.sendTurnActionButtons(game);
   }
 
   private async advanceToNextRound(game: Game): Promise<void> {
@@ -1159,6 +1144,7 @@ ${playerStatusList}
     });
     game.currentBet = 0;
     game.hasRaiseInRound = false; // Reset raise flag for new round
+    game.lastAggressorIndex = null;
 
     // Advance round
     switch (game.round) {
@@ -1206,10 +1192,12 @@ ${playerStatusList}
       game.dealerButton,
     );
 
+    // NEW: tất cả active players cần hành động ở round mới
+    this.setToActForNewRound(game);
+
     await this.saveGameToDatabase(game);
 
     // Gửi thông báo board mới
-    // Gửi thông báo board theo chuẩn hóa
     if (game.round === 'flop') {
       await this.sendChannelMessage(
         game.clanId,
@@ -1250,6 +1238,38 @@ ${playerStatusList}
       }
     }
     return startIndex; // Fallback
+  }
+
+  // === NEW: điều phối vòng cược theo chuẩn Hold'em ===
+  private setToActForNewRound(game: Game) {
+    game.toActIds = game.players.filter((p) => !p.hasFolded).map((p) => p.id);
+  }
+
+  private setToActAfterRaise(game: Game, raiserId: string) {
+    game.toActIds = game.players
+      .filter((p) => !p.hasFolded && p.id !== raiserId)
+      .map((p) => p.id);
+  }
+
+  private removeFromToAct(game: Game, playerId: string) {
+    game.toActIds = game.toActIds.filter((id) => id !== playerId);
+  }
+
+  private findNextActorIndex(game: Game, startIndex: number): number {
+    const n = game.players.length;
+    // Ưu tiên người vẫn còn “toAct”
+    for (let i = 1; i <= n; i++) {
+      const idx = (startIndex + i) % n;
+      const p = game.players[idx];
+      if (!p.hasFolded && game.toActIds.includes(p.id)) return idx;
+    }
+    // Fallback: ai còn active
+    for (let i = 1; i <= n; i++) {
+      const idx = (startIndex + i) % n;
+      const p = game.players[idx];
+      if (!p.hasFolded) return idx;
+    }
+    return startIndex;
   }
 
   private async handleShowdown(game: Game): Promise<void> {
@@ -1861,6 +1881,11 @@ ${playerMentions}`;
 
     game.currentBet = bigBlindAmount;
     game.currentPlayerIndex = (game.dealerButton + 2) % game.players.length;
+
+    // --- NEW: khởi tạo vòng preflop ---
+    // Sau khi post blinds: tất cả người chơi còn active (kể cả BB) đều cần hành động.
+    this.setToActForNewRound(game);
+    game.lastAggressorIndex = null;
   }
 
   private async saveGameToDatabase(game: Game): Promise<void> {
@@ -2001,7 +2026,8 @@ ${playerMentions}`;
         return 12;
       case 'J':
         return 11;
-      case 'T':
+      case '10': // deck hiện tại tạo '10'
+      case 'T': // phòng trường hợp đổi ký hiệu
         return 10;
       default:
         return parseInt(value);
