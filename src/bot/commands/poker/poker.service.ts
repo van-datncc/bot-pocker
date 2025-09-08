@@ -1223,7 +1223,7 @@ ${playerStatusList}
     }
 
     // Gửi bài của từng user theo rank khi mở bài
-    await this.sendPlayerCardsByRank(game);
+    await this.sendPrivatePlayerCardsByRank(game);
 
     // Gửi action buttons cho người chơi tiếp theo
     await this.sendTurnActionButtons(game);
@@ -1915,6 +1915,40 @@ ${playerMentions}`;
       }
     } catch (error) {
       console.error('Error saving game to database:', error);
+    }
+  }
+  private async sendPrivatePlayerCardsByRank(game: Game): Promise<void> {
+    try {
+      // Lấy danh sách người chơi còn lại (chưa fold)
+      const activePlayers = game.players.filter((p) => !p.hasFolded);
+      if (activePlayers.length === 0) return;
+  
+      for (const player of activePlayers) {
+        if (player.id === 'DEALER') continue;
+  
+        try {
+          const hand = [...player.hole, ...game.board];
+          const rank = this.calculateHandRank(hand);
+          const rankName = this.getRankName(rank.rank);
+          const cards = player.hole.map((card) => `[${card}]`).join(' ');
+  
+          const privateMessage = `🃏 **Đánh giá bài của bạn:**\n\n` +
+                                 `Bài của bạn: ${cards}\n` +
+                                 `Xếp hạng: *${rankName}*`;
+  
+          await this.sendPrivateMessage(
+            player.id,
+            privateMessage,
+            game.clanId,
+            game.channelId,
+          );
+        } catch (dmError) {
+          console.error(`Không thể gửi bài cho ${player.id}:`, dmError);
+        }
+      }
+  
+    } catch (error) {
+      console.error('Error sending player cards by rank:', error);
     }
   }
 
