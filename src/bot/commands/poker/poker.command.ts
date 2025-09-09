@@ -53,6 +53,21 @@ export class PokerCommand extends CommandMessage {
     const clanId = message.clan_id!;
     const channelId = message.channel_id!;
 
+    // Parse bet amount from args - first argument should be the bet amount
+    let betAmount = 1000; // Default bet amount
+    let argIndex = 0;
+
+    // Check if first argument is a number (bet amount)
+    if (args.length > 0 && !isNaN(parseInt(args[0]))) {
+      betAmount = parseInt(args[0]);
+      argIndex = 1; // Skip the bet amount when processing other args
+
+      if (betAmount <= 0) {
+        await this.sendMessage(message, '❌ Số tiền cược phải lớn hơn 0');
+        return;
+      }
+    }
+
     const allPlayerIds = new Set([
       creatorId,
       ...mentions.map((m) => m.user_id),
@@ -67,6 +82,20 @@ export class PokerCommand extends CommandMessage {
       return;
     }
 
+    // Check if all players have enough money
+    const realPlayers = Array.from(allPlayerIds).filter(
+      (id): id is string => id !== 'DEALER' && id !== undefined,
+    );
+    const insufficientFundsCheck = await this.pokerService.checkPlayersFunds(
+      realPlayers,
+      betAmount,
+    );
+
+    if (!insufficientFundsCheck.success) {
+      await this.sendMessage(message, `❌ ${insufficientFundsCheck.message}`);
+      return;
+    }
+
     try {
       const allPlayers = Array.from(allPlayerIds).filter(
         (id) => id !== undefined,
@@ -76,6 +105,7 @@ export class PokerCommand extends CommandMessage {
         clanId,
         channelId,
         allPlayers,
+        betAmount,
       );
 
       if (!inviteResult.success) {
@@ -123,7 +153,7 @@ ${playerMentions} chơi 1v1 với Dealer!
 
 📊 **Chi tiết:**
 
-- 💰 Chips khởi đầu: 1000
+- 💰 Số tiền cược: ${betAmount}
 - 🔄 Small Blind: 10, Big Blind: 20
 
 ⏰ **Game sẽ tự động bắt đầu sau 30 giây!**`
@@ -133,7 +163,7 @@ ${playerMentions} được mời chơi Texas Hold'em!
 
 📊 **Chi tiết:**
 - 👥 Người chơi: ${realPlayers.length}/10
-- 💰 Chips khởi đầu: 1000
+- 💰 Số tiền cược: ${betAmount}
 - 🔄 Small Blind: 10, Big Blind: 20
 
 ⏰ **Chọn trong 30 giây, game sẽ tự động bắt đầu!**`;

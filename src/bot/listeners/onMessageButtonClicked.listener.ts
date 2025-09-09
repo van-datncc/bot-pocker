@@ -128,8 +128,14 @@ export class ListenerMessageButtonClicked {
         case 'call':
           await this.handlePokerCall(data);
           break;
+        case 'raise':
+          await this.handlePokerRaise(data);
+          break;
         case 'check':
           await this.handlePokerCheck(data);
+          break;
+        case 'allin':
+          await this.handlePokerAllIn(data);
           break;
         case 'fold':
           await this.handlePokerFold(data);
@@ -322,6 +328,100 @@ export class ListenerMessageButtonClicked {
       }
     } catch (error) {
       console.log('❌ ERROR handlePokerCheck:', error);
+    }
+  }
+
+  // Button: Raise
+  async handlePokerRaise(data) {
+    try {
+      // Extract clanId và channelId từ button_id nếu data.clan_id undefined
+      let clanId = data.clan_id;
+      let channelId = data.channel_id;
+
+      if (!clanId || !channelId) {
+        const parts = data.button_id.split('_');
+        // Format: poker_raise_${gameId}_${clanId}_${channelId}
+        if (parts.length >= 5) {
+          clanId = parts[parts.length - 2];
+          channelId = parts[parts.length - 1];
+        }
+      }
+
+      const userId = data.user_id;
+
+      console.log('🎰 Poker Raise button clicked:', {
+        userId: userId,
+        buttonId: data.button_id,
+        clanId: clanId,
+        channelId: channelId,
+        extractedFromButton: !data.clan_id,
+      });
+
+      if (!clanId || !channelId) {
+        console.log('❌ Missing clanId or channelId for raise button');
+        return;
+      }
+
+      const result = await this.pokerService.makeRaiseByBetAmount(
+        clanId,
+        channelId,
+        userId,
+      );
+
+      if (result.success) {
+        console.log('✅ Poker Raise success:', result.message);
+      } else {
+        console.log('❌ Poker Raise failed:', result.message);
+      }
+    } catch (error) {
+      console.log('❌ ERROR handlePokerRaise:', error);
+    }
+  }
+
+  // Button: All-in
+  async handlePokerAllIn(data) {
+    try {
+      // Extract clanId và channelId từ button_id nếu data.clan_id undefined
+      let clanId = data.clan_id;
+      let channelId = data.channel_id;
+
+      if (!clanId || !channelId) {
+        const parts = data.button_id.split('_');
+        // Format: poker_allin_${gameId}_${clanId}_${channelId}
+        if (parts.length >= 5) {
+          clanId = parts[parts.length - 2];
+          channelId = parts[parts.length - 1];
+        }
+      }
+
+      const userId = data.user_id;
+
+      console.log('🎰 Poker All-in button clicked:', {
+        userId: userId,
+        buttonId: data.button_id,
+        clanId: clanId,
+        channelId: channelId,
+        extractedFromButton: !data.clan_id,
+      });
+
+      if (!clanId || !channelId) {
+        console.log('❌ Missing clanId or channelId for all-in button');
+        return;
+      }
+
+      const result = await this.pokerService.makeAllIn(
+        clanId,
+        channelId,
+        userId,
+      );
+
+      if (result.success) {
+        console.log('✅ Poker All-in success:', result.message);
+      } else {
+        console.log('❌ Poker All-in failed:', result.message);
+      }
+    } catch (error) {
+      console.log('❌ ERROR handlePokerAllIn:', error);
     }
   }
 
