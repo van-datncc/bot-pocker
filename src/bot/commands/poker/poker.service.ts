@@ -1271,15 +1271,28 @@ ${playerStatusList}
       return { success: false, message: 'Bạn đã fold' };
     }
 
-    if (currentPlayer.chips <= 0) {
-      return { success: false, message: 'Bạn không có chips để all-in' };
+    // Lấy số tiền từ database user thay vì từ chips trong game
+    const user = await this.userRepository.findOne({
+      where: { user_id: playerId },
+    });
+
+    const userAmount = user?.amount || 0;
+    if (userAmount <= 0) {
+      return { success: false, message: 'Bạn không có tiền để all-in' };
     }
 
-    // Thực hiện all-in
-    const allInAmount = currentPlayer.chips;
+    // Thực hiện all-in với toàn bộ số tiền của user
+    const allInAmount = userAmount;
     const newPlayerBet = currentPlayer.currentBet + allInAmount;
 
-    currentPlayer.chips = 0;
+    // Trừ toàn bộ tiền từ database user
+    if (user) {
+      user.amount = 0;
+      await this.userRepository.save(user);
+    }
+
+    // Cập nhật game state
+    currentPlayer.chips += allInAmount; // Thêm tiền vào chips để tính toán
     currentPlayer.currentBet = newPlayerBet;
     game.pot += allInAmount;
 
@@ -1305,7 +1318,7 @@ ${playerStatusList}
 
     return {
       success: true,
-      message: `All-in ${allInAmount} chips!`,
+      message: `All-in ${allInAmount.toLocaleString()} 🪙!`,
       game,
     };
   }
@@ -1356,11 +1369,8 @@ ${playerStatusList}
   }
 
   private async advanceToNextRound(game: Game): Promise<void> {
-    // Reset bets cho round mới
-    game.players.forEach((player) => {
-      player.currentBet = 0;
-    });
-    game.currentBet = 0;
+    // Trong poker thực, bets KHÔNG được reset giữa các vòng
+    // Chỉ reset các flags điều khiển vòng cược
     game.hasRaiseInRound = false; // Reset raise flag for new round
     game.lastAggressorIndex = null;
 
@@ -1533,15 +1543,9 @@ ${playerStatusList}
           return 0;
         });
 
-      const best = ranked[0];
-      const winners = ranked
-        .filter(
-          (r) =>
-            r.rank.rank === best.rank.rank &&
-            JSON.stringify(r.rank.kickers) ===
-              JSON.stringify(best.rank.kickers),
-        )
-        .map((r) => r.player);
+      // Chỉ lấy 1 người thắng duy nhất (người có bài cao nhất)
+      const winner = ranked[0].player;
+      const winners = [winner];
 
       // Hiển thị kết quả showdown với rank
       let showdownMessage = `🎭 **SHOWDOWN** - Kết quả cuối cùng:\n\n`;
@@ -1608,25 +1612,60 @@ ${playerStatusList}
       return;
     }
 
-    const share = Math.floor(game.pot / winnerIds.length);
+    // Chỉ có 1 người thắng nên toàn bộ pot cho người đó
+    const totalWinnings = game.pot;
+
+    // Update chips in game and database cho người thắng duy nhất
     for (const player of game.players) {
       if (winnerIds.includes(player.id)) {
-        player.chips += share;
+        player.chips += totalWinnings;
+
+        // Add money back to user's database account
+        if (player.id !== 'DEALER') {
+          await this.addMoneyToUser(player.id, totalWinnings);
+        }
+        break; // Chỉ có 1 người thắng
       }
     }
 
-    const winnerNames = game.players
-      .filter((p) => winnerIds.includes(p.id))
-      .map((p) => p.name)
-      .join(', ');
+    const winner = game.players.find((p) => winnerIds.includes(p.id));
+    const winnerName = winner?.name || 'Unknown';
+
+    // Get the winner's hand rank for display
+    let winningHand = 'High Card (Mậu thầu)';
+    if (winner) {
+      const hand = [...winner.hole, ...game.board];
+      const rank = this.calculateHandRank(hand);
+      winningHand = this.getRankName(rank.rank);
+    }
 
     await this.sendChannelMessage(
       game.clanId,
       game.channelId,
-      `🧮 Kết quả: ${winnerNames} thắng với High Card${winnerIds.length > 1 ? ' (chia pot)' : ''}`,
+      `🏆 **Người thắng:** ${winnerName} với **${winningHand}**!\n` +
+        `💰 Nhận được: **${totalWinnings.toLocaleString()}** 🪙`,
     );
 
     await this.resetForNextHand(game);
+  }
+
+  // Add money to user's database account
+  private async addMoneyToUser(
+    playerId: string,
+    amount: number,
+  ): Promise<void> {
+    try {
+      const user = await this.userRepository.findOne({
+        where: { user_id: playerId },
+      });
+
+      if (user) {
+        user.amount += amount;
+        await this.userRepository.save(user);
+      }
+    } catch (error) {
+      console.error('Error adding money to user:', error);
+    }
   }
 
   private async resetForNextHand(game: Game): Promise<void> {
@@ -1899,9 +1938,22 @@ ${playerStatusList}
       const buttons: any[] = [];
       console.log('🎯 Starting button creation...');
 
-      // Call button (hiển thị khi có tiền để call)
-      if (callAmount > 0 && currentPlayer.chips >= callAmount) {
-        console.log('🎯 Adding Call button:', {
+      // 1. CHECK BUTTON - hiển thị khi có thể check (không cần call thêm)
+      if (canCheck) {
+        console.log('🎯 Adding Check button');
+        buttons.push({
+          id: `poker_check_${game.id}_${game.clanId}_${game.channelId}`,
+          type: EMessageComponentType.BUTTON as any,
+          component: {
+            label: '👁️ Check',
+            style: EButtonMessageStyle.SECONDARY as any,
+          },
+        });
+      }
+
+      // 1.1. CALL BUTTON - hiển thị khi cần call (thay thế Check nếu không thể check)
+      if (!canCheck && callAmount > 0 && currentPlayer.chips >= callAmount) {
+        console.log('🎯 Adding Call button instead of Check:', {
           callAmount,
           playerChips: currentPlayer.chips,
         });
@@ -1913,49 +1965,26 @@ ${playerStatusList}
             style: EButtonMessageStyle.PRIMARY as any,
           },
         });
-      } else {
-        console.log('🎯 Call button NOT added:', {
-          callAmount,
-          playerChips: currentPlayer.chips,
-          condition: callAmount > 0 && currentPlayer.chips >= callAmount,
-        });
       }
 
-      // Check button (hiển thị khi có thể check - không cần call thêm)
-      if (canCheck) {
-        console.log('🎯 Adding Check button');
-        buttons.push({
-          id: `poker_check_${game.id}_${game.clanId}_${game.channelId}`,
-          type: EMessageComponentType.BUTTON as any,
-          component: {
-            label: '👁️ Check',
-            style: EButtonMessageStyle.SECONDARY as any,
-          },
-        });
-      } else {
-        console.log('🎯 Check button NOT added:', {
-          canCheck,
-          playerCurrentBet: currentPlayer.currentBet,
-          gameCurrentBet: game.currentBet,
-        });
-      }
-
-      // Raise button (luôn hiển thị nếu người chơi có đủ tiền)
+      // 2. RAISE BUTTON - luôn hiển thị nếu người chơi có đủ tiền để raise
       const raiseAmount = game.betAmount; // Raise thêm số tiền bằng bet amount ban đầu
       const totalAfterRaise = game.currentBet + raiseAmount;
       const playerNeedsToRaise = totalAfterRaise - currentPlayer.currentBet;
 
       console.log('🎯 Raise button logic:', {
+        round: game.round,
         raiseAmount,
         currentBet: game.currentBet,
         totalAfterRaise,
         playerCurrentBet: currentPlayer.currentBet,
         playerNeedsToRaise,
         playerChips: currentPlayer.chips,
-        canRaise: currentPlayer.chips >= playerNeedsToRaise,
+        canRaise:
+          playerNeedsToRaise > 0 && currentPlayer.chips >= playerNeedsToRaise,
       });
 
-      if (currentPlayer.chips >= playerNeedsToRaise) {
+      if (playerNeedsToRaise > 0 && currentPlayer.chips >= playerNeedsToRaise) {
         console.log('🎯 Adding Raise button');
         buttons.push({
           id: `poker_raise_${game.id}_${game.clanId}_${game.channelId}`,
@@ -1969,26 +1998,47 @@ ${playerStatusList}
         console.log('🎯 Raise button NOT added:', {
           playerChips: currentPlayer.chips,
           playerNeedsToRaise,
-          condition: currentPlayer.chips >= playerNeedsToRaise,
+          reason:
+            playerNeedsToRaise <= 0
+              ? 'Already at max bet or higher'
+              : 'Not enough chips',
         });
       }
 
-      // All-in button (luôn hiển thị nếu có chips)
-      if (currentPlayer.chips > 0) {
-        console.log('🎯 Adding All-in button');
-        buttons.push({
-          id: `poker_allin_${game.id}_${game.clanId}_${game.channelId}`,
-          type: EMessageComponentType.BUTTON as any,
-          component: {
-            label: `🔥 All-in (${currentPlayer.chips})`,
-            style: EButtonMessageStyle.DANGER as any,
-          },
-        });
-      } else {
-        console.log('🎯 All-in button NOT added: no chips');
+      // 3. ALL-IN BUTTON - hiển thị nếu user có amount >= 1 trong database
+      if (currentPlayer.id !== 'DEALER') {
+        try {
+          const user = await this.userRepository.findOne({
+            where: { user_id: currentPlayer.id },
+          });
+
+          const userAmount = user?.amount || 0;
+
+          if (userAmount >= 1) {
+            console.log(
+              '🎯 Adding All-in button with user amount:',
+              userAmount,
+            );
+            buttons.push({
+              id: `poker_allin_${game.id}_${game.clanId}_${game.channelId}`,
+              type: EMessageComponentType.BUTTON as any,
+              component: {
+                label: `🔥 All-in (${userAmount.toLocaleString()})`,
+                style: EButtonMessageStyle.DANGER as any,
+              },
+            });
+          } else {
+            console.log(
+              '🎯 All-in button NOT added - user amount < 1:',
+              userAmount,
+            );
+          }
+        } catch (error) {
+          console.error('Error fetching user amount for All-in button:', error);
+        }
       }
 
-      // Fold button (luôn hiển thị)
+      // 4. FOLD BUTTON - luôn hiển thị
       console.log('🎯 Adding Fold button');
       buttons.push({
         id: `poker_fold_${game.id}_${game.clanId}_${game.channelId}`,
@@ -2202,43 +2252,23 @@ ${playerMentions}`;
   }
 
   private postBlinds(game: Game): void {
-    console.log('🎯 postBlinds called - BEFORE:', {
-      dealerButton: game.dealerButton,
-      playersCount: game.players.length,
-      currentPlayerIndex: game.currentPlayerIndex,
-    });
+    console.log(
+      '🎯 Starting preflop without blinds - everyone can check or raise',
+    );
 
-    const smallBlindPlayer = game.players[game.dealerButton];
-    const bigBlindPlayer =
-      game.players[(game.dealerButton + 1) % game.players.length];
+    // Vòng đầu tiên không có blinds - tất cả người chơi đều bắt đầu với bet = 0
+    for (const player of game.players) {
+      player.currentBet = 0;
+    }
 
-    console.log('🎯 Blind players:', {
-      smallBlind: {
-        id: smallBlindPlayer.id,
-        name: smallBlindPlayer.name,
-        chips: smallBlindPlayer.chips,
-      },
-      bigBlind: {
-        id: bigBlindPlayer.id,
-        name: bigBlindPlayer.name,
-        chips: bigBlindPlayer.chips,
-      },
-    });
+    // Không có blind nào được post, pot vẫn là 0
+    game.pot = 0;
+    game.currentBet = 0; // Không có bet nào để call
 
-    const smallBlindAmount = Math.min(game.smallBlind, smallBlindPlayer.chips);
-    smallBlindPlayer.chips -= smallBlindAmount;
-    smallBlindPlayer.currentBet = smallBlindAmount;
-    game.pot += smallBlindAmount;
+    // Bắt đầu từ người sau dealer
+    game.currentPlayerIndex = (game.dealerButton + 1) % game.players.length;
 
-    const bigBlindAmount = Math.min(game.bigBlind, bigBlindPlayer.chips);
-    bigBlindPlayer.chips -= bigBlindAmount;
-    bigBlindPlayer.currentBet = bigBlindAmount;
-    game.pot += bigBlindAmount;
-
-    game.currentBet = bigBlindAmount;
-    game.currentPlayerIndex = (game.dealerButton + 2) % game.players.length;
-
-    console.log('🎯 postBlinds result - AFTER:', {
+    console.log('🎯 Preflop initialization - AFTER:', {
       pot: game.pot,
       currentBet: game.currentBet,
       currentPlayerIndex: game.currentPlayerIndex,
@@ -2252,8 +2282,7 @@ ${playerMentions}`;
         : 'undefined',
     });
 
-    // --- NEW: khởi tạo vòng preflop ---
-    // Sau khi post blinds: tất cả người chơi còn active (kể cả BB) đều cần hành động.
+    // Khởi tạo vòng preflop - tất cả người chơi cần hành động
     this.setToActForNewRound(game);
     game.lastAggressorIndex = null;
   }
@@ -2379,9 +2408,13 @@ ${playerMentions}`;
     rank: number;
     kickers: number[];
   } {
-    // Đơn giản hóa: chỉ tính rank cơ bản
-    // Trong thực tế cần implement đầy đủ poker hand ranking
-    const values = hand.map((card) => this.getCardValue(card));
+    // Lấy 5 lá bài tốt nhất từ 7 lá (2 hole cards + 5 board cards)
+    const bestHand = this.getBestFiveCardHand(hand);
+
+    const values = bestHand.map((card) => this.getCardValue(card));
+    const suits = bestHand.map((card) => this.getCardSuit(card));
+
+    // Sắp xếp values từ cao xuống thấp
     values.sort((a, b) => b - a);
 
     // Đếm số lượng của mỗi giá trị
@@ -2394,29 +2427,188 @@ ${playerMentions}`;
     const threes = Object.entries(counts).filter(([_, count]) => count === 3);
     const fours = Object.entries(counts).filter(([_, count]) => count === 4);
 
-    if (fours.length > 0) {
-      return { rank: 8, kickers: [parseInt(fours[0][0])] }; // Four of a kind
+    // Kiểm tra flush (5 lá cùng chất)
+    const isFlush = this.isFlush(suits);
+
+    // Kiểm tra straight (5 lá liên tiếp)
+    const straightInfo = this.isStraight(values);
+    const isStraight = straightInfo.isStraight;
+
+    // 1. Royal Flush (10-J-Q-K-A cùng chất)
+    if (isFlush && isStraight && values[0] === 14 && values[1] === 13) {
+      return { rank: 10, kickers: [14] }; // Royal Flush
     }
+
+    // 2. Straight Flush (5 lá liên tiếp cùng chất)
+    if (isFlush && isStraight) {
+      return { rank: 9, kickers: [straightInfo.highCard] }; // Straight Flush
+    }
+
+    // 3. Four of a Kind (Tứ quý)
+    if (fours.length > 0) {
+      const fourValue = parseInt(fours[0][0]);
+      const kicker = values.find((v) => v !== fourValue) || 0;
+      return { rank: 8, kickers: [fourValue, kicker] }; // Four of a kind
+    }
+
+    // 4. Full House (Cù lũ)
     if (threes.length > 0 && pairs.length > 0) {
       return {
         rank: 7,
         kickers: [parseInt(threes[0][0]), parseInt(pairs[0][0])],
       }; // Full house
     }
+
+    // 5. Flush (Thùng)
+    if (isFlush) {
+      return { rank: 6, kickers: values }; // Flush
+    }
+
+    // 6. Straight (Sảnh)
+    if (isStraight) {
+      return { rank: 5, kickers: [straightInfo.highCard] }; // Straight
+    }
+
+    // 7. Three of a Kind (Bộ ba)
     if (threes.length > 0) {
-      return { rank: 4, kickers: [parseInt(threes[0][0])] }; // Three of a kind
+      const threeValue = parseInt(threes[0][0]);
+      const kickers = values.filter((v) => v !== threeValue).slice(0, 2);
+      return { rank: 4, kickers: [threeValue, ...kickers] }; // Three of a kind
+    }
+
+    // 8. Two Pair (Hai đôi)
+    if (pairs.length >= 2) {
+      const pairValues = pairs
+        .map(([value, _]) => parseInt(value))
+        .sort((a, b) => b - a);
+      const kicker = values.find((v) => !pairValues.includes(v)) || 0;
+      return { rank: 3, kickers: [...pairValues, kicker] }; // Two pair
+    }
+
+    // 9. One Pair (Một đôi)
+    if (pairs.length === 1) {
+      const pairValue = parseInt(pairs[0][0]);
+      const kickers = values.filter((v) => v !== pairValue).slice(0, 3);
+      return { rank: 2, kickers: [pairValue, ...kickers] }; // One pair
+    }
+
+    // 10. High Card (Mậu thầu)
+    return { rank: 1, kickers: values }; // High card
+  }
+
+  private getBestFiveCardHand(hand: string[]): string[] {
+    // Nếu đúng 5 lá thì trả về luôn
+    if (hand.length === 5) {
+      return hand;
+    }
+
+    // Nếu có 7 lá, tìm combo 5 lá tốt nhất
+    if (hand.length === 7) {
+      let bestHand = hand.slice(0, 5);
+      let bestRank = this.evaluateBasicHand(bestHand);
+
+      // Thử tất cả combo 5 lá từ 7 lá
+      for (let i = 0; i < hand.length - 4; i++) {
+        for (let j = i + 1; j < hand.length - 3; j++) {
+          for (let k = j + 1; k < hand.length - 2; k++) {
+            for (let l = k + 1; l < hand.length - 1; l++) {
+              for (let m = l + 1; m < hand.length; m++) {
+                const combo = [hand[i], hand[j], hand[k], hand[l], hand[m]];
+                const rank = this.evaluateBasicHand(combo);
+
+                if (this.compareHands(rank, bestRank) > 0) {
+                  bestHand = combo;
+                  bestRank = rank;
+                }
+              }
+            }
+          }
+        }
+      }
+
+      return bestHand;
+    }
+
+    // Fallback cho các trường hợp khác
+    return hand.slice(0, 5);
+  }
+
+  private evaluateBasicHand(hand: string[]): {
+    rank: number;
+    kickers: number[];
+  } {
+    const values = hand.map((card) => this.getCardValue(card));
+    const suits = hand.map((card) => this.getCardSuit(card));
+    values.sort((a, b) => b - a);
+
+    const counts: { [key: number]: number } = {};
+    values.forEach((value) => {
+      counts[value] = (counts[value] || 0) + 1;
+    });
+
+    const pairs = Object.entries(counts).filter(([_, count]) => count === 2);
+    const threes = Object.entries(counts).filter(([_, count]) => count === 3);
+    const fours = Object.entries(counts).filter(([_, count]) => count === 4);
+
+    const isFlush = this.isFlush(suits);
+    const straightInfo = this.isStraight(values);
+    const isStraight = straightInfo.isStraight;
+
+    if (isFlush && isStraight && values[0] === 14 && values[1] === 13) {
+      return { rank: 10, kickers: [14] };
+    }
+    if (isFlush && isStraight) {
+      return { rank: 9, kickers: [straightInfo.highCard] };
+    }
+    if (fours.length > 0) {
+      return { rank: 8, kickers: [parseInt(fours[0][0])] };
+    }
+    if (threes.length > 0 && pairs.length > 0) {
+      return {
+        rank: 7,
+        kickers: [parseInt(threes[0][0]), parseInt(pairs[0][0])],
+      };
+    }
+    if (isFlush) {
+      return { rank: 6, kickers: values };
+    }
+    if (isStraight) {
+      return { rank: 5, kickers: [straightInfo.highCard] };
+    }
+    if (threes.length > 0) {
+      return { rank: 4, kickers: [parseInt(threes[0][0])] };
     }
     if (pairs.length >= 2) {
       const pairValues = pairs
         .map(([value, _]) => parseInt(value))
         .sort((a, b) => b - a);
-      return { rank: 3, kickers: pairValues }; // Two pair
+      return { rank: 3, kickers: pairValues };
     }
     if (pairs.length === 1) {
-      return { rank: 2, kickers: [parseInt(pairs[0][0])] }; // One pair
+      return { rank: 2, kickers: [parseInt(pairs[0][0])] };
+    }
+    return { rank: 1, kickers: values };
+  }
+
+  private compareHands(
+    hand1: { rank: number; kickers: number[] },
+    hand2: { rank: number; kickers: number[] },
+  ): number {
+    if (hand1.rank !== hand2.rank) {
+      return hand1.rank - hand2.rank;
     }
 
-    return { rank: 1, kickers: values.slice(0, 5) }; // High card
+    for (
+      let i = 0;
+      i < Math.min(hand1.kickers.length, hand2.kickers.length);
+      i++
+    ) {
+      if (hand1.kickers[i] !== hand2.kickers[i]) {
+        return hand1.kickers[i] - hand2.kickers[i];
+      }
+    }
+
+    return 0;
   }
 
   private getCardValue(card: string): number {
@@ -2438,24 +2630,73 @@ ${playerMentions}`;
     }
   }
 
+  private getCardSuit(card: string): string {
+    return card.slice(-1);
+  }
+
+  private isFlush(suits: string[]): boolean {
+    return new Set(suits).size === 1;
+  }
+
+  private isStraight(values: number[]): {
+    isStraight: boolean;
+    highCard: number;
+  } {
+    const uniqueValues = [...new Set(values)].sort((a, b) => b - a);
+
+    if (uniqueValues.length !== 5) {
+      return { isStraight: false, highCard: 0 };
+    }
+
+    // Kiểm tra straight thông thường
+    let isStraight = true;
+    for (let i = 0; i < 4; i++) {
+      if (uniqueValues[i] - uniqueValues[i + 1] !== 1) {
+        isStraight = false;
+        break;
+      }
+    }
+
+    if (isStraight) {
+      return { isStraight: true, highCard: uniqueValues[0] };
+    }
+
+    // Kiểm tra straight A-2-3-4-5 (wheel)
+    if (
+      uniqueValues[0] === 14 &&
+      uniqueValues[1] === 5 &&
+      uniqueValues[2] === 4 &&
+      uniqueValues[3] === 3 &&
+      uniqueValues[4] === 2
+    ) {
+      return { isStraight: true, highCard: 5 }; // A-2-3-4-5 có high card là 5
+    }
+
+    return { isStraight: false, highCard: 0 };
+  }
+
   private getRankName(rank: number): string {
     switch (rank) {
+      case 10:
+        return 'Royal Flush (Sảnh chúa)';
+      case 9:
+        return 'Straight Flush (Thùng phá sảnh)';
       case 8:
-        return 'Four of a Kind';
+        return 'Four of a Kind (Tứ quý)';
       case 7:
-        return 'Full House';
+        return 'Full House (Cù lũ)';
       case 6:
-        return 'Flush';
+        return 'Flush (Thùng)';
       case 5:
-        return 'Straight';
+        return 'Straight (Sảnh)';
       case 4:
-        return 'Three of a Kind';
+        return 'Three of a Kind (Bộ ba)';
       case 3:
-        return 'Two Pair';
+        return 'Two Pair (Hai đôi)';
       case 2:
-        return 'One Pair';
+        return 'One Pair (Một đôi)';
       case 1:
-        return 'High Card';
+        return 'High Card (Mậu thầu)';
       default:
         return 'Unknown';
     }
@@ -2489,19 +2730,8 @@ ${playerMentions}`;
       // Gửi bài của từng user theo rank
       await this.sendPlayerCardsByRank(game);
 
-      // Kết thúc game
-      game.isActive = false;
-      await this.saveGameToDatabase(game);
-
-      // Xóa game khỏi activeGames
-      const gameKey = `${game.clanId}_${game.channelId}`;
-      this.activeGames.delete(gameKey);
-
-      await this.sendChannelMessage(
-        game.clanId,
-        game.channelId,
-        `🏁 **Game kết thúc!** Dealer đã mở đủ 5 lá bài. Cảm ơn các bạn đã tham gia!`,
-      );
+      // QUAN TRỌNG: Gọi showdown để xác định người thắng và thưởng tiền
+      await this.handleShowdown(game);
     } catch (error) {
       console.error('Error ending game after river:', error);
     }
