@@ -115,7 +115,7 @@ export class PokerService {
   private readonly STARTING_CHIPS = 1000;
   private readonly SMALL_BLIND = 10;
   private readonly BIG_BLIND = 20;
-  private readonly DEAL_DELAY = 30000; // 30 seconds
+  private readonly DEAL_DELAY = 5000; // 30 seconds
   private readonly INVITE_TIMEOUT = 30000; // 30 giây cho mỗi người chơi
   private readonly TURN_TIMEOUT = 30000; // 30 giây cho mỗi lượt
   private readonly REVEAL_DELAY_MS = 2000; // 2s trước khi mở mỗi street
@@ -464,7 +464,21 @@ ${playerStatusList}
       }
       invite.confirmedUsers = invite.confirmedUsers.filter((u) => u !== userId);
     }
+    const pendingPlayers = invite.mentionedUsers.filter(
+      (id) =>
+        !invite.confirmedUsers.includes(id) &&
+        !invite.declinedUsers.includes(id),
+    );
+    if (pendingPlayers.length === 0) {
+      console.log('✅ Tất cả người chơi đã phản hồi, start game ngay!');
 
+      const timeout = this.inviteTimeouts.get(gameKey);
+      if (timeout) {
+        clearTimeout(timeout);
+        this.inviteTimeouts.delete(gameKey);
+      }
+      await this.startGameFromInvite(gameKey);
+    }
     // Update invite message với trạng thái mới
     await this.updateInviteMessage(invite);
 
@@ -570,7 +584,7 @@ ${playerStatusList}
     const gameTimeout = setTimeout(async () => {
       console.log('⏰ Game timeout triggered for gameKey:', gameKey);
       await this.startGameFromInvite(gameKey);
-    }, this.INVITE_TIMEOUT + 5000); // Thêm 5 giây buffer
+    }, this.INVITE_TIMEOUT);
 
     this.inviteTimeouts.set(gameKey, gameTimeout);
 
