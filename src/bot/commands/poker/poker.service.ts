@@ -2302,6 +2302,7 @@ ${playerStatusList}
     content: string,
     clanId?: string,
     channelId?: string,
+    components?: any[],
   ): Promise<void> {
     try {
       if (clanId && channelId) {
@@ -2312,6 +2313,7 @@ ${playerStatusList}
         if (channel) {
           await channel.sendEphemeral(userId, {
             t: content,
+            components,
           });
         }
       } else {
@@ -2529,15 +2531,13 @@ ${playerMentions}`;
           components,
         );
       } else {
-        const messageId = await this.sendChannelMessage(
-          game.clanId,
-          game.channelId,
-          messageContent,
-          components,
-        );
-        console.log('🎯 Message sent with ID:', messageId);
-        if (messageId) {
-          this.turnMessageIds.set(gameKey, messageId);
+        await this.sendPrivateMessage(currentPlayer.id, messageContent, game.clanId, game.channelId, components);
+
+        for (const player of game.players) {
+          if (player.id !== currentPlayer.id && player.id !== 'DEALER') {
+            const infoMessage = `⏳ Đang đến lượt ${currentPlayer.name} hành động.`;
+            await this.sendPrivateMessage(player.id, infoMessage, game.clanId, game.channelId);
+          }
         }
       }
 
