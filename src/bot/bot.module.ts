@@ -38,6 +38,9 @@ import { ListBillCommand } from './commands/admin/listBill.command';
 import { RutCommand } from './commands/system/rut.command';
 import { MylistCommand } from './commands/mylist/mylist.command';
 import { MylistService } from './commands/mylist/mylist.service';
+import { PokerCommand } from './commands/poker/poker.command';
+import { PokerService } from './commands/poker/poker.service';
+import { PokerGame } from './models/poker.entity';
 
 @Module({
   imports: [
@@ -46,7 +49,13 @@ import { MylistService } from './commands/mylist/mylist.service';
     }),
     ScheduleModule.forRoot(),
     DiscoveryModule,
-    TypeOrmModule.forFeature([User, WelcomeMessage, Daugia, BillAuction]),
+    TypeOrmModule.forFeature([
+      User,
+      WelcomeMessage,
+      Daugia,
+      BillAuction,
+      PokerGame,
+    ]),
     HttpModule,
   ],
   providers: [
@@ -77,6 +86,8 @@ import { MylistService } from './commands/mylist/mylist.service';
     RutCommand,
     MylistCommand,
     MylistService,
+    PokerCommand,
+    PokerService,
   ],
   controllers: [],
 })
