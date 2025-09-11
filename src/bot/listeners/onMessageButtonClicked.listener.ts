@@ -6,12 +6,14 @@ import { DauGiaService } from '../commands/auction/auction.service';
 import { DauGiaStartService } from '../commands/auction/auctionStart.service';
 import { MylistService } from '../commands/mylist/mylist.service';
 import { PokerService } from '../commands/poker/poker.service';
+import { NoteService } from '../commands/notification/notification.service';
 
 @Injectable()
 export class ListenerMessageButtonClicked {
   constructor(
     private roleService: RoleService,
     private dauGiaService: DauGiaService,
+    private noteService: NoteService,
     private dauGiaStartService: DauGiaStartService,
     private mylistService: MylistService,
     private pokerService: PokerService,
@@ -45,6 +47,9 @@ export class ListenerMessageButtonClicked {
         case 'daugia':
           this.handleDaugia(data);
           break;
+        case 'note':
+          this.handleNote(data);
+          break;
         case 'joinauction':
           this.handleJoinAuction(data);
           break;
@@ -77,6 +82,13 @@ export class ListenerMessageButtonClicked {
   async handleDaugia(data) {
     try {
       await this.dauGiaService.handleSelectDauGia(data);
+    } catch (error) {
+      console.log('ERORR handleSelectPoll', error);
+    }
+  }
+  async handleNote(data) {
+    try {
+      await this.noteService.handleSelectNote(data);
     } catch (error) {
       console.log('ERORR handleSelectPoll', error);
     }

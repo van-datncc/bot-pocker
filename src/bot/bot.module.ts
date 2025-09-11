@@ -41,6 +41,15 @@ import { MylistService } from './commands/mylist/mylist.service';
 import { PokerCommand } from './commands/poker/poker.command';
 import { PokerService } from './commands/poker/poker.service';
 import { PokerGame } from './models/poker.entity';
+// import { NotificationCommand } from './commands/notification/notification';
+import { NoteCommand } from './commands/notification/notification';
+// import { NoteService } from './commands/notification/notification.service';
+import { InteractionGateway } from './commands/notification/interaction/interaction.gateway';
+import { NoteScheduler } from './commands/notification/note.scheduler';
+import { NoteService } from './commands/notification/notification.service';
+import { Note } from './models/note.entity';
+import { NoteCronService } from './commands/note-cron/note-cron.service';
+
 
 @Module({
   imports: [
@@ -55,6 +64,7 @@ import { PokerGame } from './models/poker.entity';
       Daugia,
       BillAuction,
       PokerGame,
+      Note,
     ]),
     HttpModule,
   ],
@@ -88,6 +98,11 @@ import { PokerGame } from './models/poker.entity';
     MylistService,
     PokerCommand,
     PokerService,
+    // NotificationCommand,
+    NoteCommand,
+    NoteService,
+    NoteScheduler,
+    NoteCronService,
   ],
   controllers: [],
 })
