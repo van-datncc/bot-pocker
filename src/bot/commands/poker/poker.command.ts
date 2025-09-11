@@ -52,8 +52,8 @@ export class PokerCommand extends CommandMessage {
     const creatorId = message.sender_id;
     const clanId = message.clan_id!;
     const channelId = message.channel_id!;
+    const messageId = message.message_id!;
 
-    // Parse bet amount from args - first argument should be the bet amount
     let betAmount = 1000; // Default bet amount
     let argIndex = 0;
 
@@ -104,6 +104,7 @@ export class PokerCommand extends CommandMessage {
         creatorId,
         clanId,
         channelId,
+        messageId,
         allPlayers,
         betAmount,
       );
@@ -177,7 +178,7 @@ ${playerMentions} được mời chơi Texas Hold'em!
         if (replyMessage) {
           await this.pokerService.setInviteMessageId(
             inviteResult.gameId,
-            replyMessage.toString(),
+            replyMessage.message_id!,
             clanId,
             channelId,
           );

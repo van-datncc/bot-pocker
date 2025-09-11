@@ -140,9 +140,7 @@ export class ListenerMessageButtonClicked {
         case 'fold':
           await this.handlePokerFold(data);
           break;
-        case 'start':
-          await this.handlePokerStart(data);
-          break;
+
         default:
           console.log('❓ Unknown poker action:', action);
           break;
@@ -155,10 +153,9 @@ export class ListenerMessageButtonClicked {
   // Xử lý button tham gia poker
   async handlePokerJoin(data) {
     try {
-      // Trích xuất gameId từ message hoặc button_id
+      console.log('🔍 handlePokerJoin data:', data);
       const gameId = this.extractGameIdFromData(data);
       if (!gameId) {
-        console.log('❌ Không tìm thấy gameId trong button data');
         return;
       }
 
@@ -168,23 +165,17 @@ export class ListenerMessageButtonClicked {
         gameId,
         data.channel_id,
         data.message_id,
+        data.clan_id,
       );
 
-      console.log('🎯 Poker join result:', result);
-
       if (result.success) {
-        // Thông báo thành công
-        await this.sendSuccessResponse(data, result.message);
-
         if (result.gameStarted) {
-          // Game đã bắt đầu, gửi thông báo đặc biệt
+          console.log('🎰 Game started:', gameId);
           await this.notifyGameStarted(data, gameId);
         } else if (result.shouldUpdate) {
-          // Cập nhật message với trạng thái mới
           await this.updateInviteMessage(data, gameId);
         }
       } else {
-        // Thông báo lỗi
         await this.sendErrorResponse(data, result.message);
       }
     } catch (error) {
@@ -193,7 +184,6 @@ export class ListenerMessageButtonClicked {
     }
   }
 
-  // Xử lý button từ chối poker
   async handlePokerDecline(data) {
     try {
       const gameId = this.extractGameIdFromData(data);
@@ -208,13 +198,10 @@ export class ListenerMessageButtonClicked {
         gameId,
         data.channel_id,
         data.message_id,
+        data.clan_id,
       );
 
-      console.log('🎯 Poker decline result:', result);
-
       if (result.success) {
-        await this.sendSuccessResponse(data, result.message);
-
         if (result.shouldUpdate) {
           await this.updateInviteMessage(data, gameId);
         }
@@ -228,14 +215,6 @@ export class ListenerMessageButtonClicked {
   }
 
   // Xử lý button start poker (nếu cần)
-  async handlePokerStart(data) {
-    try {
-      // Logic cho button start nếu cần
-      console.log('🚀 Poker start button clicked');
-    } catch (error) {
-      console.log('❌ ERROR handlePokerStart:', error);
-    }
-  }
 
   // Button: Call
   async handlePokerCall(data) {
@@ -533,17 +512,6 @@ export class ListenerMessageButtonClicked {
     } catch (error) {
       console.log('❌ Error extracting gameId:', error);
       return null;
-    }
-  }
-
-  // Gửi response thành công
-  private async sendSuccessResponse(data, message: string) {
-    try {
-      // TODO: Implement actual message sending
-      console.log('✅ Success response:', message);
-      // Ví dụ: gửi ephemeral message hoặc update message
-    } catch (error) {
-      console.log('❌ Error sending success response:', error);
     }
   }
 

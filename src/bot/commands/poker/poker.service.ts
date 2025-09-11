@@ -58,10 +58,10 @@ export interface PokerInvite {
   creatorId: string;
   clanId: string;
   channelId: string;
+  messageId: string;
   mentionedUsers: string[];
   confirmedUsers: string[];
   declinedUsers: string[];
-  messageId?: string;
   expiresAt: Date;
   betAmount: number;
 }
@@ -137,28 +137,12 @@ export class PokerService {
 
   // Utility: find invite by gameId
   public getGameInvite(gameId: string): PokerInvite | null {
-    console.log('🔍 Looking for invite with gameId:', gameId);
-    console.log(
-      '📋 Available invites keys:',
-      Array.from(this.gameInvites.keys()),
-    );
-    console.log('📋 Total invites in Map:', this.gameInvites.size);
-
     for (const [key, invite] of this.gameInvites.entries()) {
-      console.log('🔍 Checking invite:', {
-        key: key,
-        inviteGameId: invite.gameId,
-        targetGameId: gameId,
-        match: invite.gameId === gameId,
-        invite: invite,
-      });
       if (invite.gameId === gameId) {
-        console.log('✅ Found matching invite:', invite);
         return invite;
       }
     }
 
-    console.log('❌ No invite found for gameId:', gameId);
     return null;
   }
 
@@ -409,34 +393,22 @@ ${playerStatusList}
     }
   }
 
-  // Handle button clicks (join/decline) coming from listener
   public async handleButtonClick(
     userId: string,
     action: 'poker_join' | 'poker_decline',
     gameId: string,
     channelId: string,
     messageId: string,
+    clanId: string,
   ): Promise<ButtonActionResult> {
-    console.log('🎰 handleButtonClick called:', {
-      userId: userId,
-      action: action,
-      gameId: gameId,
-      channelId: channelId,
-      messageId: messageId,
-    });
-
     const invite = this.getGameInvite(gameId);
     if (!invite) {
-      console.log('❌ Invite not found for gameId:', gameId);
       return {
         success: false,
         message: 'Invite không tồn tại hoặc đã hết hạn',
       };
     }
 
-    console.log('✅ Found invite:', invite);
-
-    // Kiểm tra nếu người tạo lệnh cố gắng click button
     if (userId === invite.creatorId) {
       return {
         success: false,
@@ -444,17 +416,14 @@ ${playerStatusList}
       };
     }
 
-    // Xóa timeout của player này vì họ đã phản hồi
-    const gameKey = `${invite.clanId}_${invite.channelId}`;
+    const gameKey = `${clanId}_${channelId}`;
     const playerTimeoutKey = `${gameKey}_${userId}`;
     const playerTimeout = this.playerTimeouts.get(playerTimeoutKey);
     if (playerTimeout) {
       clearTimeout(playerTimeout);
       this.playerTimeouts.delete(playerTimeoutKey);
-      console.log('✅ Cleared player timeout for:', userId);
     }
 
-    // Update lists
     if (action === 'poker_join') {
       if (!invite.confirmedUsers.includes(userId)) {
         invite.confirmedUsers.push(userId);
@@ -478,19 +447,14 @@ ${playerStatusList}
         !invite.declinedUsers.includes(id),
     );
     if (pendingPlayers.length === 0 && invite.confirmedUsers.length >= 1) {
-      console.log(
-        '✅ Tất cả người chơi đã phản hồi và đủ người chơi, start game ngay!',
-      );
-
-      const gameKey = `${invite.clanId}_${invite.channelId}`;
+      const gameKey = `${clanId}_${channelId}`;
       const timeout = this.inviteTimeouts.get(gameKey);
       if (timeout) {
         clearTimeout(timeout);
         this.inviteTimeouts.delete(gameKey);
       }
-      await this.startGameFromInvite(gameKey);
+      await this.startGameFromInvite(gameKey, messageId);
 
-      // Return với gameStarted = true để báo cho listener biết game đã bắt đầu
       return {
         success: true,
         message:
@@ -499,7 +463,6 @@ ${playerStatusList}
         gameStarted: true,
       };
     }
-    // Update invite message với trạng thái mới
     await this.updateInviteMessage(invite);
 
     return {
@@ -515,6 +478,7 @@ ${playerStatusList}
     creatorId: string,
     clanId: string,
     channelId: string,
+    messageId: string,
     allPlayers: string[],
     betAmount: number = 1000,
   ): Promise<InviteResult> {
@@ -538,6 +502,7 @@ ${playerStatusList}
       creatorId,
       clanId,
       channelId,
+      messageId,
       mentionedUsers: realPlayers, // Chỉ những người chơi thật
       confirmedUsers: [creatorId], // Người tạo lệnh tự động tham gia
       declinedUsers: [],
@@ -546,14 +511,6 @@ ${playerStatusList}
     };
 
     this.gameInvites.set(gameKey, invite);
-    console.log('✅ Invite created and stored:', {
-      gameKey: gameKey,
-      gameId: gameId,
-      invite: invite,
-      totalInvites: this.gameInvites.size,
-      expiresAt: invite.expiresAt,
-      timeoutInMs: this.INVITE_TIMEOUT,
-    });
 
     // Tạo timeout cho từng người chơi (trừ người tạo lệnh vì họ đã tự động tham gia)
     for (const playerId of realPlayers) {
@@ -644,11 +601,9 @@ ${playerStatusList}
         console.error('Error sending timeout message:', error);
       }
 
-      // Cập nhật message invite
       await this.updateInviteMessage(invite);
     }
 
-    // Xóa timeout của player này
     const playerTimeoutKey = `${gameKey}_${playerId}`;
     const timeout = this.playerTimeouts.get(playerTimeoutKey);
     if (timeout) {
@@ -701,46 +656,30 @@ ${playerStatusList}
     };
   }
 
-  private async startGameFromInvite(gameKey: string): Promise<void> {
-    console.log('🎰 startGameFromInvite called for gameKey:', gameKey);
+  private async startGameFromInvite(
+    gameKey: string,
+    messageId?: string | undefined,
+  ): Promise<void> {
     const invite = this.gameInvites.get(gameKey);
     if (!invite) {
-      console.log('❌ No invite found for gameKey:', gameKey);
       return;
     }
 
-    console.log('✅ Found invite for timeout processing:', invite);
+    console.log('🎮 startGameFromInvite called:', invite);
 
-    // Clear invite và timeout
     this.gameInvites.delete(gameKey);
-    console.log(
-      '🗑️ Deleted invite from Map for gameKey:',
-      gameKey,
-      'Remaining invites:',
-      this.gameInvites.size,
-    );
 
-    // Clear game timeout
     const timeout = this.inviteTimeouts.get(gameKey);
     if (timeout) {
       clearTimeout(timeout);
       this.inviteTimeouts.delete(gameKey);
-      console.log('⏰ Cleared timeout for gameKey:', gameKey);
     }
 
-    // Clear update interval
     const updateInterval = this.inviteUpdateIntervals.get(gameKey);
     if (updateInterval) {
       clearInterval(updateInterval);
       this.inviteUpdateIntervals.delete(gameKey);
-      console.log('⏰ Cleared update interval for gameKey:', gameKey);
     }
-
-    // Kiểm tra có đủ người chơi không
-    console.log(
-      `Debug: confirmedUsers = ${invite.confirmedUsers.length}`,
-      invite.confirmedUsers,
-    );
 
     // Nếu không có ai confirm, hủy game
     if (invite.confirmedUsers.length === 0) {
@@ -795,7 +734,6 @@ ${playerStatusList}
       return;
     }
 
-    // Tạo game với những người đã confirm
     try {
       const game = await this.startGame(
         invite.creatorId,
@@ -2684,39 +2622,15 @@ ${playerMentions}`;
   }
 
   private postBlinds(game: Game): void {
-    console.log(
-      '🎯 Starting preflop without blinds - everyone can check or raise',
-    );
-
     // Vòng đầu tiên không có blinds - tất cả người chơi đều bắt đầu với bet = 0
     for (const player of game.players) {
       player.currentBet = 0;
     }
 
-    // Không reset pot - giữ nguyên pot ban đầu đã được tính từ tiền cược
-    // game.pot = 0; // ❌ KHÔNG reset pot ở đây!
-    game.currentBet = 0; // Không có bet nào để call
+    game.currentBet = 0;
 
-    // Bắt đầu từ người sau dealer
     game.currentPlayerIndex = (game.dealerButton + 1) % game.players.length;
 
-    console.log('🎯 Preflop initialization - AFTER:', {
-      pot: game.pot,
-      currentBet: game.currentBet,
-      currentPlayerIndex: game.currentPlayerIndex,
-      currentPlayer: game.players[game.currentPlayerIndex]
-        ? {
-            id: game.players[game.currentPlayerIndex].id,
-            name: game.players[game.currentPlayerIndex].name,
-            chips: game.players[game.currentPlayerIndex].chips,
-            currentBet: game.players[game.currentPlayerIndex].currentBet,
-          }
-        : 'undefined',
-    });
-
-    console.log('💰 Pot after postBlinds:', game.pot);
-
-    // Khởi tạo vòng preflop - tất cả người chơi cần hành động
     this.setToActForNewRound(game);
     game.lastAggressorIndex = null;
   }
