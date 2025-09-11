@@ -41,6 +41,7 @@ export interface Game {
   isActive: boolean;
   hasRaiseInRound: boolean; // Track if anyone has raised in current round
   betAmount: number; // Amount of money each player bet to join the game
+  includeDealer: boolean; // Whether this game includes a dealer
 
   // --- NEW: điều phối vòng cược ---
   lastAggressorIndex: number | null; // người raise/bet gần nhất trong round
@@ -64,6 +65,7 @@ export interface PokerInvite {
   declinedUsers: string[];
   expiresAt: Date;
   betAmount: number;
+  includeDealer: boolean;
 }
 
 export interface InviteResult {
@@ -481,6 +483,7 @@ ${playerStatusList}
     messageId: string,
     allPlayers: string[],
     betAmount: number = 1000,
+    includeDealer: boolean = true,
   ): Promise<InviteResult> {
     const gameKey = `${clanId}_${channelId}`;
 
@@ -503,11 +506,12 @@ ${playerStatusList}
       clanId,
       channelId,
       messageId,
-      mentionedUsers: realPlayers, // Chỉ những người chơi thật
+      mentionedUsers: realPlayers, // Chỉ những người chọi thật
       confirmedUsers: [creatorId], // Người tạo lệnh tự động tham gia
       declinedUsers: [],
       expiresAt: new Date(Date.now() + this.INVITE_TIMEOUT),
       betAmount,
+      includeDealer,
     };
 
     this.gameInvites.set(gameKey, invite);
@@ -705,13 +709,37 @@ ${playerStatusList}
       return;
     }
 
-    // Nếu chỉ có 1 người chơi, tạo game 1v1 với Dealer
+    // Logic xử lý players dựa trên includeDealer
     let finalPlayers = invite.confirmedUsers;
-    if (invite.confirmedUsers.length === 1) {
+
+    if (invite.includeDealer && invite.confirmedUsers.length === 1) {
+      // Nếu có dealer và chỉ có 1 người: tạo game 1v1 với Dealer
       finalPlayers = [...invite.confirmedUsers, 'DEALER'];
       console.log('Tạo game 1v1 với Dealer:', finalPlayers);
-    } else if (invite.confirmedUsers.length < 2) {
-      // Gửi thông báo không đủ người chơi
+    } else if (!invite.includeDealer && invite.confirmedUsers.length < 2) {
+      // Nếu không có dealer và ít hơn 2 người: hủy game
+      try {
+        if (invite.messageId) {
+          await this.editChannelMessage(
+            invite.clanId,
+            invite.channelId,
+            invite.messageId,
+            `❌ **Game đã bị hủy**\n\nKhông đủ người chơi để bắt đầu game không có dealer (tối thiểu 2 người).\nHiện tại: ${invite.confirmedUsers.length} người`,
+            [], // Không có components nữa
+          );
+        } else {
+          await this.sendChannelMessage(
+            invite.clanId,
+            invite.channelId,
+            `❌ Không đủ người chơi để bắt đầu game không có dealer (tối thiểu 2 người). Hiện tại: ${invite.confirmedUsers.length} người`,
+          );
+        }
+      } catch (error) {
+        console.error('Lỗi gửi thông báo:', error);
+      }
+      return;
+    } else if (invite.includeDealer && invite.confirmedUsers.length < 2) {
+      // Nếu có dealer nhưng không có người chơi nào: hủy game
       try {
         if (invite.messageId) {
           await this.editChannelMessage(
@@ -741,6 +769,7 @@ ${playerStatusList}
         invite.channelId,
         finalPlayers,
         invite.betAmount,
+        invite.includeDealer,
       );
 
       // Update message invite ban đầu thay vì gửi message mới
@@ -771,6 +800,7 @@ ${playerStatusList}
     channelId: string,
     playerIds: string[],
     betAmount: number = 1000,
+    includeDealer: boolean = true,
   ): Promise<Game> {
     const gameKey = `${clanId}_${channelId}`;
     console.log('🎮 startGame called:', {
@@ -874,7 +904,10 @@ ${playerStatusList}
       console.log(`👤 Created player:`, player);
     }
 
-    const dealer = { id: 'DEALER' as const, hole: [] as string[] };
+    // Chỉ tạo dealer nếu includeDealer = true
+    const dealer = includeDealer
+      ? { id: 'DEALER' as const, hole: [] as string[] }
+      : { id: 'DEALER' as const, hole: [] as string[] }; // Placeholder, sẽ không được sử dụng
 
     // Tính pot ban đầu = tổng tiền cược của tất cả người chơi thật (loại trừ DEALER)
     const realPlayersCount = playerIds.filter((id) => id !== 'DEALER').length;
@@ -907,6 +940,7 @@ ${playerStatusList}
       isActive: true,
       hasRaiseInRound: false,
       betAmount, // Store the bet amount used for this game
+      includeDealer, // Store whether this game includes a dealer
       lastAggressorIndex: null,
       toActIds: [],
     };
@@ -1583,22 +1617,52 @@ ${playerStatusList}
 
     // Gửi thông báo board mới
     if (game.round === 'flop') {
+      let dealerLine = '';
+      if (game.includeDealer) {
+        const dealerCards =
+          game.dealer?.hole?.length > 0
+            ? game.dealer.hole.join(' ')
+            : 'Chưa có bài';
+        dealerLine = `🎰 **Bài của Dealer**: ${dealerCards}\n`;
+      }
       await this.sendChannelMessage(
         game.clanId,
         game.channelId,
-        `🔥 Flop: [ ${game.board[0]} ${game.board[1]} ${game.board[2]} ]\n💰 Pot: ${game.pot} | Mức cược hiện tại: ${game.currentBet}`,
+        `🔥 Flop: [ ${game.board[0]} ${game.board[1]} ${game.board[2]} ]
+${dealerLine}🂠 Board: [ ${game.board[0]} ${game.board[1]} ${game.board[2]} ]
+💰 Pot: ${game.pot} | Mức cược hiện tại: ${game.currentBet}`,
       );
     } else if (game.round === 'turn') {
+      let dealerLine = '';
+      if (game.includeDealer) {
+        const dealerCards =
+          game.dealer?.hole?.length > 0
+            ? game.dealer.hole.join(' ')
+            : 'Chưa có bài';
+        dealerLine = `🎰 **Bài của Dealer**: ${dealerCards}\n`;
+      }
       await this.sendChannelMessage(
         game.clanId,
         game.channelId,
-        `🔥 Turn: [ ${game.board[3]} ] | Board: [ ${game.board[0]} ${game.board[1]} ${game.board[2]} ${game.board[3]} ]\n💰 Pot: ${game.pot} | Mức cược hiện tại: ${game.currentBet}`,
+        `🔥 Turn: [ ${game.board[3]} ]
+${dealerLine}🂠 Board: [ ${game.board[0]} ${game.board[1]} ${game.board[2]} ${game.board[3]} ]
+💰 Pot: ${game.pot} | Mức cược hiện tại: ${game.currentBet}`,
       );
     } else if (game.round === 'river') {
+      let dealerLine = '';
+      if (game.includeDealer) {
+        const dealerCards =
+          game.dealer?.hole?.length > 0
+            ? game.dealer.hole.join(' ')
+            : 'Chưa có bài';
+        dealerLine = `🎰 **Bài của Dealer**: ${dealerCards}\n`;
+      }
       await this.sendChannelMessage(
         game.clanId,
         game.channelId,
-        `🔥 River: [ ${game.board[4]} ] | Board: [ ${game.board.join(' ')} ]\n💰 Pot: ${game.pot} | Mức cược hiện tại: ${game.currentBet}`,
+        `🔥 River: [ ${game.board[4]} ]
+${dealerLine}🂠 Board: [ ${game.board.join(' ')} ]
+💰 Pot: ${game.pot} | Mức cược hiện tại: ${game.currentBet}`,
       );
 
       // Dừng game sau khi mở river (5 lá bài)
@@ -2449,10 +2513,32 @@ ${playerStatusList}
       const playerMentions = game.players
         .map((p) => `${p.name} (<@${p.id}>)`)
         .join(' ');
+      // Hiển thị bài của dealer (chỉ khi có dealer)
+      let dealerLine = '';
+      if (game.includeDealer) {
+        const dealerCards =
+          game.dealer?.hole?.length > 0
+            ? game.dealer.hole.join(' ')
+            : 'Chưa có bài';
+        dealerLine = `🎰 **Bài của Dealer**: ${dealerCards}\n`;
+      }
+
+      // Hiển thị Board với format đẹp hơn
+      let boardDisplay = '';
+      if (game.board.length === 0 || game.round === 'preflop') {
+        boardDisplay = '🂠 Board: [ ___ ___ ___ ] (Chưa mở bài)';
+      } else if (game.round === 'flop') {
+        boardDisplay = `🂠 Board: [ ${game.board[0]} ${game.board[1]} ${game.board[2]} ]`;
+      } else if (game.round === 'turn') {
+        boardDisplay = `🂠 Board: [ ${game.board[0]} ${game.board[1]} ${game.board[2]} ${game.board[3]} ]`;
+      } else if (game.round === 'river') {
+        boardDisplay = `🂠 Board: [ ${game.board.join(' ')} ]`;
+      }
+
       const messageContent = `🎲 Hand mới — Button: ${game.players[game.dealerButton]?.name} | SB: ${game.players[game.dealerButton]?.name} | BB: ${game.players[(game.dealerButton + 1) % game.players.length]?.name}
 💰 Pot: ${game.pot} | Mức cược hiện tại: ${game.currentBet}
 
-🂠 Board: ${game.board.length > 0 ? game.board.map((card) => `[${card}]`).join(' ') : 'Chưa có bài'}
+${dealerLine}${boardDisplay}
 
 👉 ${currentPlayer.name} tới lượt — hành động: check/call/raise/fold | ⏰ 30s ⚠️ **Auto FOLD nếu không click button!**
 ${playerMentions}`;
@@ -2552,8 +2638,11 @@ ${playerMentions}`;
           const card = game.deck.pop();
           if (card) player.hole.push(card);
         }
-        const dealerCard = game.deck.pop();
-        if (dealerCard) game.dealer.hole.push(dealerCard);
+        // Chỉ chia bài cho dealer nếu game có dealer
+        if (game.includeDealer) {
+          const dealerCard = game.deck.pop();
+          if (dealerCard) game.dealer.hole.push(dealerCard);
+        }
       }
 
       // Gửi bài cho từng người chơi bằng sendEphemeral
@@ -2572,12 +2661,24 @@ ${playerMentions}`;
         }
       }
 
-      // Hiển thị bài của dealer trong channel và pot ban đầu
-      await this.sendChannelMessage(
-        game.clanId,
-        game.channelId,
-        `🎰 **Bài của Dealer**: ${game.dealer.hole.join(' ')}\n💰 **Pot ban đầu**: ${game.pot.toLocaleString()} 🪙 (${game.players.filter((p) => p.id !== 'DEALER').length} người × ${game.betAmount.toLocaleString()})`,
-      );
+      // Hiển thị bài của dealer trong channel và pot ban đầu (chỉ khi có dealer)
+      if (game.includeDealer) {
+        await this.sendChannelMessage(
+          game.clanId,
+          game.channelId,
+          `🎰 **Bài của Dealer**: ${game.dealer.hole.join(' ')}
+🂠 Board: [ ___ ___ ___ ] (Chưa mở bài)
+💰 **Pot ban đầu**: ${game.pot.toLocaleString()} 🪙 (${game.players.filter((p) => p.id !== 'DEALER').length} người × ${game.betAmount.toLocaleString()})`,
+        );
+      } else {
+        await this.sendChannelMessage(
+          game.clanId,
+          game.channelId,
+          `🎮 **Game Poker (No Dealer)** đã bắt đầu!
+🂠 Board: [ ___ ___ ___ ] (Chưa mở bài)
+💰 **Pot ban đầu**: ${game.pot.toLocaleString()} 🪙 (${game.players.length} người × ${game.betAmount.toLocaleString()})`,
+        );
+      }
 
       // Chuyển sang preflop và đặt blinds
       game.round = 'preflop';
