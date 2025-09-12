@@ -27,7 +27,7 @@ export interface Game {
   channelId: string;
   createdAt: Date;
   players: Player[];
-  dealer: { id: 'DEALER'; hole: string[] };
+  // dealer removed
   deck: string[];
   burned: string[];
   board: string[];
@@ -41,7 +41,7 @@ export interface Game {
   isActive: boolean;
   hasRaiseInRound: boolean; // Track if anyone has raised in current round
   betAmount: number; // Amount of money each player bet to join the game
-  includeDealer: boolean; // Whether this game includes a dealer
+  // includeDealer removed
 
   // --- NEW: điều phối vòng cược ---
   lastAggressorIndex: number | null; // người raise/bet gần nhất trong round
@@ -65,7 +65,7 @@ export interface PokerInvite {
   declinedUsers: string[];
   expiresAt: Date;
   betAmount: number;
-  includeDealer: boolean;
+  // includeDealer removed
 }
 
 export interface InviteResult {
@@ -162,8 +162,6 @@ export class PokerService {
       const insufficientFundsPlayers: string[] = [];
 
       for (const playerId of playerIds) {
-        if (playerId === 'DEALER') continue;
-
         const user = await this.userRepository.findOne({
           where: { user_id: playerId },
         });
@@ -216,8 +214,6 @@ export class PokerService {
   ): Promise<{ success: boolean; message?: string }> {
     try {
       for (const playerId of playerIds) {
-        if (playerId === 'DEALER') continue;
-
         const user = await this.userRepository.findOne({
           where: { user_id: playerId },
         });
@@ -336,7 +332,7 @@ export class PokerService {
       if (is1v1) {
         updatedContent = `🎴 **Poker Invite** 
 
-${playerMentions} chơi 1v1 với Dealer!
+${playerMentions} chơi 1v1!
 
 📊 **Chi tiết:**
 - 💰 Số tiền cược: ${invite.betAmount}
@@ -353,8 +349,6 @@ ${playerMentions} được mời chơi Texas Hold'em!
 📊 **Chi tiết:**
 - 👥 Người chơi: ${realPlayers.length}/8
 - 💰 Số tiền cược: ${invite.betAmount}
-- 🔄 Small Blind: 10, Big Blind: 20
-
 📈 **Trạng thái người chơi:**
 ${playerStatusList}
 
@@ -383,7 +377,7 @@ ${playerStatusList}
         },
       ];
 
-      await this.editChannelMessage(
+      await this.replyChannelMessage(
         invite.clanId,
         invite.channelId,
         invite.messageId,
@@ -483,7 +477,7 @@ ${playerStatusList}
     messageId: string,
     allPlayers: string[],
     betAmount: number = 1000,
-    includeDealer: boolean = true,
+    // includeDealer removed
   ): Promise<InviteResult> {
     const gameKey = `${clanId}_${channelId}`;
 
@@ -498,7 +492,7 @@ ${playerStatusList}
 
     const gameId = `poker_${Date.now()}`;
 
-    const realPlayers = allPlayers.filter((playerId) => playerId !== 'DEALER');
+    const realPlayers = allPlayers;
 
     const invite: PokerInvite = {
       gameId,
@@ -511,7 +505,7 @@ ${playerStatusList}
       declinedUsers: [],
       expiresAt: new Date(Date.now() + this.INVITE_TIMEOUT),
       betAmount,
-      includeDealer,
+      // includeDealer removed
     };
 
     this.gameInvites.set(gameKey, invite);
@@ -709,37 +703,11 @@ ${playerStatusList}
       return;
     }
 
-    // Logic xử lý players dựa trên includeDealer
+    // Logic xử lý players
     let finalPlayers = invite.confirmedUsers;
 
-    if (invite.includeDealer && invite.confirmedUsers.length === 1) {
-      // Nếu có dealer và chỉ có 1 người: tạo game 1v1 với Dealer
-      finalPlayers = [...invite.confirmedUsers, 'DEALER'];
-      console.log('Tạo game 1v1 với Dealer:', finalPlayers);
-    } else if (!invite.includeDealer && invite.confirmedUsers.length < 2) {
+    if (invite.confirmedUsers.length < 2) {
       // Nếu không có dealer và ít hơn 2 người: hủy game
-      try {
-        if (invite.messageId) {
-          await this.editChannelMessage(
-            invite.clanId,
-            invite.channelId,
-            invite.messageId,
-            `❌ **Game đã bị hủy**\n\nKhông đủ người chơi để bắt đầu game không có dealer (tối thiểu 2 người).\nHiện tại: ${invite.confirmedUsers.length} người`,
-            [], // Không có components nữa
-          );
-        } else {
-          await this.sendChannelMessage(
-            invite.clanId,
-            invite.channelId,
-            `❌ Không đủ người chơi để bắt đầu game không có dealer (tối thiểu 2 người). Hiện tại: ${invite.confirmedUsers.length} người`,
-          );
-        }
-      } catch (error) {
-        console.error('Lỗi gửi thông báo:', error);
-      }
-      return;
-    } else if (invite.includeDealer && invite.confirmedUsers.length < 2) {
-      // Nếu có dealer nhưng không có người chơi nào: hủy game
       try {
         if (invite.messageId) {
           await this.editChannelMessage(
@@ -769,7 +737,6 @@ ${playerStatusList}
         invite.channelId,
         finalPlayers,
         invite.betAmount,
-        invite.includeDealer,
       );
 
       // Update message invite ban đầu thay vì gửi message mới
@@ -778,7 +745,7 @@ ${playerStatusList}
           invite.clanId,
           invite.channelId,
           invite.messageId,
-          `🎮 **Game đã bắt đầu!**\n\n👥 Người chơi: ${finalPlayers.filter((p) => p !== 'DEALER').length} người\n💰 Tiền cược: ${invite.betAmount.toLocaleString()} 🪙\n\n🃏 Game đang diễn ra...`,
+          `🎮 **Game đã bắt đầu!**\n\n👥 Người chơi: ${finalPlayers.length} người\n💰 Tiền cược: ${invite.betAmount.toLocaleString()} 🪙\n\n🃏 Game đang diễn ra...`,
           [], // Không có components nữa
         );
       } else {
@@ -800,7 +767,6 @@ ${playerStatusList}
     channelId: string,
     playerIds: string[],
     betAmount: number = 1000,
-    includeDealer: boolean = true,
   ): Promise<Game> {
     const gameKey = `${clanId}_${channelId}`;
     console.log('🎮 startGame called:', {
@@ -828,7 +794,7 @@ ${playerStatusList}
       let displayName = `Player${index + 1}`;
 
       try {
-        if (id !== 'DEALER') {
+        {
           // Thử lấy từ database trước
           try {
             const dbUser = await this.userRepository.findOne({
@@ -882,8 +848,6 @@ ${playerStatusList}
               }
             }
           }
-        } else {
-          displayName = 'DEALER';
         }
       } catch (e) {
         console.log(`❌ Error fetching user ${id}:`, e);
@@ -904,18 +868,11 @@ ${playerStatusList}
       console.log(`👤 Created player:`, player);
     }
 
-    // Chỉ tạo dealer nếu includeDealer = true
-    const dealer = includeDealer
-      ? { id: 'DEALER' as const, hole: [] as string[] }
-      : { id: 'DEALER' as const, hole: [] as string[] }; // Placeholder, sẽ không được sử dụng
-
-    // Tính pot ban đầu = tổng tiền cược của tất cả người chơi thật (loại trừ DEALER)
-    const realPlayersCount = playerIds.filter((id) => id !== 'DEALER').length;
-    const initialPot = realPlayersCount * betAmount;
+    // Tính pot ban đầu = tổng tiền cược của tất cả người chơi
+    const initialPot = playerIds.length * betAmount;
 
     console.log('💰 Initial Pot Calculation:', {
       playerIds: playerIds,
-      realPlayersCount: realPlayersCount,
       betAmount: betAmount,
       initialPot: initialPot,
     });
@@ -926,7 +883,6 @@ ${playerStatusList}
       channelId,
       createdAt: new Date(),
       players,
-      dealer,
       deck,
       burned: [],
       board: [],
@@ -940,18 +896,13 @@ ${playerStatusList}
       isActive: true,
       hasRaiseInRound: false,
       betAmount, // Store the bet amount used for this game
-      includeDealer, // Store whether this game includes a dealer
       lastAggressorIndex: null,
       toActIds: [],
     };
 
     try {
-      // Deduct money from all real players
-      const realPlayers = playerIds.filter((id) => id !== 'DEALER');
-      const deductResult = await this.deductPlayersFunds(
-        realPlayers,
-        betAmount,
-      );
+      // Deduct money from all players
+      const deductResult = await this.deductPlayersFunds(playerIds, betAmount);
 
       if (!deductResult.success) {
         throw new Error(
@@ -959,14 +910,8 @@ ${playerStatusList}
         );
       }
 
-      // Thông báo về việc trừ tiền
-      const realPlayerNames = game.players
-        .filter((p) => p.id !== 'DEALER')
-        .map((p) => p.name)
-        .join(', ');
-
       console.log(
-        `✅ Successfully deducted ${betAmount.toLocaleString()} from ${realPlayers.length} players`,
+        `✅ Successfully deducted ${betAmount.toLocaleString()} from ${playerIds.length} players`,
       );
 
       this.activeGames.set(gameKey, game);
@@ -1617,14 +1562,7 @@ ${playerStatusList}
 
     // Gửi thông báo board mới
     if (game.round === 'flop') {
-      let dealerLine = '';
-      if (game.includeDealer) {
-        const dealerCards =
-          game.dealer?.hole?.length > 0
-            ? game.dealer.hole.join(' ')
-            : 'Chưa có bài';
-        dealerLine = `🎰 **Bài của Dealer**: ${dealerCards}\n`;
-      }
+      const dealerLine = '';
       await this.sendChannelMessage(
         game.clanId,
         game.channelId,
@@ -1633,14 +1571,7 @@ ${dealerLine}🂠 Board: [ ${game.board[0]} ${game.board[1]} ${game.board[2]} ]
 💰 Pot: ${game.pot} | Mức cược hiện tại: ${game.currentBet}`,
       );
     } else if (game.round === 'turn') {
-      let dealerLine = '';
-      if (game.includeDealer) {
-        const dealerCards =
-          game.dealer?.hole?.length > 0
-            ? game.dealer.hole.join(' ')
-            : 'Chưa có bài';
-        dealerLine = `🎰 **Bài của Dealer**: ${dealerCards}\n`;
-      }
+      const dealerLine = '';
       await this.sendChannelMessage(
         game.clanId,
         game.channelId,
@@ -1649,14 +1580,7 @@ ${dealerLine}🂠 Board: [ ${game.board[0]} ${game.board[1]} ${game.board[2]} ${
 💰 Pot: ${game.pot} | Mức cược hiện tại: ${game.currentBet}`,
       );
     } else if (game.round === 'river') {
-      let dealerLine = '';
-      if (game.includeDealer) {
-        const dealerCards =
-          game.dealer?.hole?.length > 0
-            ? game.dealer.hole.join(' ')
-            : 'Chưa có bài';
-        dealerLine = `🎰 **Bài của Dealer**: ${dealerCards}\n`;
-      }
+      const dealerLine = '';
       await this.sendChannelMessage(
         game.clanId,
         game.channelId,
@@ -1711,7 +1635,6 @@ ${dealerLine}🂠 Board: [ ${game.board.join(' ')} ]
       const p = game.players[idx];
       if (!p.hasFolded && game.toActIds.includes(p.id)) return idx;
     }
-    // Fallback: ai còn active
     for (let i = 1; i <= n; i++) {
       const idx = (startIndex + i) % n;
       const p = game.players[idx];
@@ -1856,12 +1779,10 @@ ${dealerLine}🂠 Board: [ ${game.board.join(' ')} ]
         });
 
         // Add money back to user's database account
-        if (player.id !== 'DEALER') {
-          await this.addMoneyToUser(player.id, totalWinnings);
-          console.log(
-            `💳 Added ${totalWinnings.toLocaleString()} to user ${player.id} database`,
-          );
-        }
+        await this.addMoneyToUser(player.id, totalWinnings);
+        console.log(
+          `💳 Added ${totalWinnings.toLocaleString()} to user ${player.id} database`,
+        );
         break; // Chỉ có 1 người thắng
       }
     }
@@ -2290,6 +2211,37 @@ ${dealerLine}🂠 Board: [ ${game.board.join(' ')} ]
           messagePayload.components = components;
         }
 
+        await messagesChannel?.update(messagePayload);
+      } else {
+        console.log('❌ Channel not found for edit:', { clanId, channelId });
+      }
+    } catch (error) {
+      console.error('❌ Lỗi edit tin nhắn channel:', error);
+    }
+  }
+
+  async replyChannelMessage(
+    clanId: string,
+    channelId: string,
+    messageId: string,
+    content: string,
+    components?: any[],
+  ): Promise<void> {
+    try {
+      const client = this.mezonClientService.getClient();
+      const clan = client.clans.get(clanId);
+      const channel = await clan?.channels.fetch(channelId);
+      const messagesChannel = await channel?.messages.fetch(messageId);
+
+      if (channel) {
+        const messagePayload: any = {
+          t: content,
+          mk: [{ type: EMarkdownType.PRE, s: 0, e: content.length }],
+        };
+        if (components) {
+          messagePayload.components = components;
+        }
+
         await messagesChannel?.reply(messagePayload);
       } else {
         console.log('❌ Channel not found for edit:', { clanId, channelId });
@@ -2342,30 +2294,28 @@ ${dealerLine}🂠 Board: [ ${game.board.join(' ')} ]
       }
 
       // Xóa insufficient funds timeout nếu người chơi hiện tại có đủ tiền
-      if (currentPlayer.id !== 'DEALER') {
-        const user = await this.userRepository.findOne({
-          where: { user_id: currentPlayer.id },
-        });
-        const userAmount = user?.amount || 0;
-        const callAmount = Math.max(
-          0,
-          game.currentBet - currentPlayer.currentBet,
-        );
+      const user = await this.userRepository.findOne({
+        where: { user_id: currentPlayer.id },
+      });
+      const userAmount = user?.amount || 0;
+      const callAmount = Math.max(
+        0,
+        game.currentBet - currentPlayer.currentBet,
+      );
 
-        if (userAmount >= callAmount) {
-          const timeoutKey = `insufficient_${gameKey}_${currentPlayer.id}`;
-          const insufficientTimeout =
-            this.insufficientFundsTimeouts.get(timeoutKey);
-          if (insufficientTimeout) {
-            clearTimeout(insufficientTimeout);
-            this.insufficientFundsTimeouts.delete(timeoutKey);
-          }
+      if (userAmount >= callAmount) {
+        const timeoutKey = `insufficient_${gameKey}_${currentPlayer.id}`;
+        const insufficientTimeout =
+          this.insufficientFundsTimeouts.get(timeoutKey);
+        if (insufficientTimeout) {
+          clearTimeout(insufficientTimeout);
+          this.insufficientFundsTimeouts.delete(timeoutKey);
         }
       }
 
       // Tạo action buttons - chỉ hiển thị buttons có thể sử dụng
       const canCheck = currentPlayer.currentBet >= game.currentBet;
-      const callAmount = Math.max(
+      const callAmountButtons = Math.max(
         0,
         game.currentBet - currentPlayer.currentBet,
       );
@@ -2375,7 +2325,7 @@ ${dealerLine}🂠 Board: [ ${game.board.join(' ')} ]
         playerCurrentBet: currentPlayer.currentBet,
         gameCurrentBet: game.currentBet,
         canCheck,
-        callAmount,
+        callAmount: callAmountButtons,
         playerChips: currentPlayer.chips,
         betAmount: game.betAmount,
       });
@@ -2398,16 +2348,16 @@ ${dealerLine}🂠 Board: [ ${game.board.join(' ')} ]
 
       // 1.1. CALL BUTTON - hiển thị khi cần call (thay thế Check nếu không thể check)
       // Hiển thị luôn nếu có callAmount > 0, không cần kiểm tra chips
-      if (!canCheck && callAmount > 0) {
+      if (!canCheck && callAmountButtons > 0) {
         console.log('🎯 Adding Call button instead of Check:', {
-          callAmount,
+          callAmount: callAmountButtons,
           playerChips: currentPlayer.chips,
         });
         buttons.push({
           id: `poker_call_${game.id}_${game.clanId}_${game.channelId}`,
           type: EMessageComponentType.BUTTON as any,
           component: {
-            label: `💰 Call (${callAmount})`,
+            label: `💰 Call (${callAmountButtons})`,
             style: EButtonMessageStyle.PRIMARY as any,
           },
         });
@@ -2450,36 +2400,31 @@ ${dealerLine}🂠 Board: [ ${game.board.join(' ')} ]
       }
 
       // 3. ALL-IN BUTTON - hiển thị nếu user có amount >= 1 trong database
-      if (currentPlayer.id !== 'DEALER') {
-        try {
-          const user = await this.userRepository.findOne({
-            where: { user_id: currentPlayer.id },
+      try {
+        const user = await this.userRepository.findOne({
+          where: { user_id: currentPlayer.id },
+        });
+
+        const userAmount = user?.amount || 0;
+
+        if (userAmount >= 1) {
+          console.log('🎯 Adding All-in button with user amount:', userAmount);
+          buttons.push({
+            id: `poker_allin_${game.id}_${game.clanId}_${game.channelId}`,
+            type: EMessageComponentType.BUTTON as any,
+            component: {
+              label: `🔥 All-in (${userAmount.toLocaleString()})`,
+              style: EButtonMessageStyle.DANGER as any,
+            },
           });
-
-          const userAmount = user?.amount || 0;
-
-          if (userAmount >= 1) {
-            console.log(
-              '🎯 Adding All-in button with user amount:',
-              userAmount,
-            );
-            buttons.push({
-              id: `poker_allin_${game.id}_${game.clanId}_${game.channelId}`,
-              type: EMessageComponentType.BUTTON as any,
-              component: {
-                label: `🔥 All-in (${userAmount.toLocaleString()})`,
-                style: EButtonMessageStyle.DANGER as any,
-              },
-            });
-          } else {
-            console.log(
-              '🎯 All-in button NOT added - user amount < 1:',
-              userAmount,
-            );
-          }
-        } catch (error) {
-          console.error('Error fetching user amount for All-in button:', error);
+        } else {
+          console.log(
+            '🎯 All-in button NOT added - user amount < 1:',
+            userAmount,
+          );
         }
+      } catch (error) {
+        console.error('Error fetching user amount for All-in button:', error);
       }
 
       // 4. FOLD BUTTON - luôn hiển thị
@@ -2513,15 +2458,8 @@ ${dealerLine}🂠 Board: [ ${game.board.join(' ')} ]
       const playerMentions = game.players
         .map((p) => `${p.name} (<@${p.id}>)`)
         .join(' ');
-      // Hiển thị bài của dealer (chỉ khi có dealer)
-      let dealerLine = '';
-      if (game.includeDealer) {
-        const dealerCards =
-          game.dealer?.hole?.length > 0
-            ? game.dealer.hole.join(' ')
-            : 'Chưa có bài';
-        dealerLine = `🎰 **Bài của Dealer**: ${dealerCards}\n`;
-      }
+      // Không hiển thị dealer
+      const dealerLine = '';
 
       // Hiển thị Board với format đẹp hơn
       let boardDisplay = '';
@@ -2614,71 +2552,46 @@ ${playerMentions}`;
   }
 
   private async dealCardsAndStartGame(gameKey: string): Promise<void> {
-    console.log('🎰 dealCardsAndStartGame called for gameKey:', gameKey);
     const game = this.activeGames.get(gameKey);
     if (!game) {
-      console.log('❌ No game found for gameKey:', gameKey);
-      console.log('📋 Available games:', Array.from(this.activeGames.keys()));
       return;
     }
 
-    // Xóa tin nhắn cũ khi bắt đầu game mới
-    await this.deleteGameMessages(game.clanId, game.channelId);
-
-    console.log('✅ Found game for dealing cards:', {
-      gameId: game.id,
-      isActive: game.isActive,
-      playersCount: game.players.length,
-    });
-
     try {
-      // Phát bài cho players và dealer
+      // Phát bài cho players
       for (let i = 0; i < 2; i++) {
         for (const player of game.players) {
           const card = game.deck.pop();
           if (card) player.hole.push(card);
         }
-        // Chỉ chia bài cho dealer nếu game có dealer
-        if (game.includeDealer) {
-          const dealerCard = game.deck.pop();
-          if (dealerCard) game.dealer.hole.push(dealerCard);
-        }
       }
+
+      console.log('🎲 Bài đã phát:', {
+        game,
+      });
 
       // Gửi bài cho từng người chơi bằng sendEphemeral
       for (const player of game.players) {
-        if (player.id !== 'DEALER') {
-          try {
-            await this.sendPrivateMessage(
-              player.id,
-              `🎲 **Bài của bạn**: ${player.hole.join(' ')}`,
-              game.clanId,
-              game.channelId,
-            );
-          } catch (dmError) {
-            console.error(`Không thể gửi bài cho ${player.id}:`, dmError);
-          }
+        try {
+          await this.sendPrivateMessage(
+            player.id,
+            `🎲 **Bài của bạn**: ${player.hole.join(' ')}`,
+            game.clanId,
+            game.channelId,
+          );
+        } catch (dmError) {
+          console.error(`Không thể gửi bài cho ${player.id}:`, dmError);
         }
       }
 
-      // Hiển thị bài của dealer trong channel và pot ban đầu (chỉ khi có dealer)
-      if (game.includeDealer) {
-        await this.sendChannelMessage(
-          game.clanId,
-          game.channelId,
-          `🎰 **Bài của Dealer**: ${game.dealer.hole.join(' ')}
-🂠 Board: [ ___ ___ ___ ] (Chưa mở bài)
-💰 **Pot ban đầu**: ${game.pot.toLocaleString()} 🪙 (${game.players.filter((p) => p.id !== 'DEALER').length} người × ${game.betAmount.toLocaleString()})`,
-        );
-      } else {
-        await this.sendChannelMessage(
-          game.clanId,
-          game.channelId,
-          `🎮 **Game Poker (No Dealer)** đã bắt đầu!
+      // Thông báo bắt đầu game (không dealer)
+      await this.sendChannelMessage(
+        game.clanId,
+        game.channelId,
+        `🎮 **Game Poker** đã bắt đầu!
 🂠 Board: [ ___ ___ ___ ] (Chưa mở bài)
 💰 **Pot ban đầu**: ${game.pot.toLocaleString()} 🪙 (${game.players.length} người × ${game.betAmount.toLocaleString()})`,
-        );
-      }
+      );
 
       // Chuyển sang preflop và đặt blinds
       game.round = 'preflop';
@@ -2772,8 +2685,6 @@ ${playerMentions}`;
       if (activePlayers.length === 0) return;
 
       for (const player of activePlayers) {
-        if (player.id === 'DEALER') continue;
-
         try {
           const hand = [...player.hole, ...game.board];
           const rank = this.calculateHandRank(hand);
@@ -3161,8 +3072,6 @@ ${playerMentions}`;
     const gameKey = `${game.clanId}_${game.channelId}`;
 
     for (const player of activePlayers) {
-      if (player.id === 'DEALER') continue;
-
       const callAmount = game.currentBet - player.currentBet;
 
       // Kiểm tra số tiền trong database
