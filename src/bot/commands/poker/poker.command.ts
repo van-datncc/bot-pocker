@@ -8,11 +8,16 @@ import { CommandMessage } from '../../base/command.abstract';
 import { Command } from '../../base/commandRegister.decorator';
 import { PokerService } from './poker.service';
 import { MezonClientService } from '../../../mezon/services/mezon-client.service';
+import { InjectRepository } from '@nestjs/typeorm';
+import { User } from '../../models/user.entity';
+import { Repository } from 'typeorm';
 
 @Command('poker')
 export class PokerCommand extends CommandMessage {
   constructor(
     private pokerService: PokerService,
+    @InjectRepository(User)
+    private userRepository: Repository<User>,
     clientService: MezonClientService,
   ) {
     super(clientService);
@@ -20,7 +25,7 @@ export class PokerCommand extends CommandMessage {
 
   async execute(args: string[], message: ChannelMessage): Promise<void> {
     if (!args || args.length === 0) {
-      await this.sendMessage(message, '❌ Sử dụng: `!poker <command> [args]`');
+      await this.replyMessage(message, '❌ Sử dụng: `!poker <command> [args]`');
       return;
     }
 
@@ -33,14 +38,13 @@ export class PokerCommand extends CommandMessage {
           await this.handleStart(commandArgs, message);
           break;
         default:
-          await this.sendMessage(
+          await this.replyMessage(
             message,
-            '❌ Lệnh không hợp lệ. Sử dụng: `!poker start [betAmount] [--with-dealer]`\n\n📖 **Hướng dẫn:**\n- `!poker start` - Tạo game giữa người chơi (mặc định)\n- `!poker start 2000` - Tạo game với mức cược 2000\n- `!poker start --with-dealer` - Tạo game có dealer\n- `!poker start 5000 --with-dealer` - Tạo game 5000 có dealer',
+            '❌ Lệnh không hợp lệ. Sử dụng: `!poker start [betAmount]`\n\n📖 **Hướng dẫn:**\n- `!poker start` - Tạo game giữa người chơi (mặc định)\n- `!poker start 2000` - Tạo game với mức cược 2000',
           );
       }
     } catch (error) {
-      console.error('Poker command error:', error);
-      await this.sendMessage(message, `❌ Lỗi: ${error.message}`);
+      await this.replyMessage(message, `❌ Lỗi: ${error.message}`);
     }
   }
 
@@ -54,71 +58,83 @@ export class PokerCommand extends CommandMessage {
     const channelId = message.channel_id!;
     const messageId = message.message_id!;
 
-    let betAmount = 1000; // Default bet amount
-    let argIndex = 0;
-    let includeDealer = false; // Default no dealer
+    let betAmount = 1000;
+
+    console.log('mentions', mentions);
+
+    if (
+      mentions.length === 0 ||
+      mentions.some((m) => m.user_id === creatorId)
+    ) {
+      await this.replyMessage(
+        message,
+        '❌ Cần mention ít nhất 1 người chơi để bắt đầu game',
+      );
+      return;
+    }
 
     // Check if first argument is a number (bet amount)
     if (args.length > 0 && !isNaN(parseInt(args[0]))) {
       betAmount = parseInt(args[0]);
-      argIndex = 1; // Skip the bet amount when processing other args
 
       if (betAmount <= 0) {
-        await this.sendMessage(message, '❌ Số tiền cược phải lớn hơn 0');
+        await this.replyMessage(message, '❌ Số tiền cược phải lớn hơn 0');
         return;
       }
     }
 
-    // Check for dealer flags
-    const remainingArgs = args.slice(argIndex);
-    if (remainingArgs.includes('--with-dealer')) {
-      includeDealer = true;
-    } else if (remainingArgs.includes('--no-dealer')) {
-      includeDealer = false;
-    }
+    const mentionUsers = await Promise.all(
+      mentions.map(async (m) => {
+        const findUser = await this.userRepository.findOne({
+          where: { user_id: m.user_id },
+        });
+        return { idUser: m.user_id, name: findUser?.username };
+      }),
+    );
 
     const allPlayerIds = new Set([
-      creatorId,
-      ...mentions.map((m) => m.user_id),
+      { idUser: creatorId, name: message.username },
+      ...mentionUsers,
     ]);
 
-    // Only add dealer if explicitly requested
-    if (includeDealer && allPlayerIds.size < 2) {
-      allPlayerIds.add('DEALER');
-    }
+    console.log('allPlayerIds', allPlayerIds);
 
     // Check minimum players
     if (allPlayerIds.size < 2) {
-      await this.sendMessage(
+      await this.replyMessage(
         message,
         '❌ Cần ít nhất 2 người chơi để bắt đầu game',
       );
       return;
     }
 
-    if (allPlayerIds.size > 10) {
-      await this.sendMessage(message, '❌ Tối đa 10 người chơi');
+    if (allPlayerIds.size > 8) {
+      await this.replyMessage(message, '❌ Tối đa 10 người chơi');
       return;
     }
 
     // Check if all players have enough money
     const realPlayers = Array.from(allPlayerIds).filter(
-      (id): id is string => id !== 'DEALER' && id !== undefined,
+      (user: { idUser: string; name: string }) => user.idUser,
     );
+
+    console.log('realPlayers', realPlayers);
     const insufficientFundsCheck = await this.pokerService.checkPlayersFunds(
       realPlayers,
       betAmount,
     );
 
     if (!insufficientFundsCheck.success) {
-      await this.sendMessage(message, `❌ ${insufficientFundsCheck.message}`);
+      await this.replyMessage(message, `❌ ${insufficientFundsCheck.message}`);
       return;
     }
 
     try {
       const allPlayers = Array.from(allPlayerIds).filter(
-        (id) => id !== undefined,
-      ) as string[];
+        (user: any) => user.idUser,
+      ) as { idUser: string; name: string }[];
+
+      console.log('allPlayers', allPlayers);
       const inviteResult = await this.pokerService.createInvite(
         creatorId,
         clanId,
@@ -129,7 +145,7 @@ export class PokerCommand extends CommandMessage {
       );
 
       if (!inviteResult.success) {
-        await this.sendMessage(message, `❌ ${inviteResult.message}`);
+        await this.replyMessage(message, `❌ ${inviteResult.message}`);
         return;
       }
 
@@ -158,52 +174,29 @@ export class PokerCommand extends CommandMessage {
       ];
 
       // Gửi invite message
-      const realPlayers = Array.from(allPlayerIds).filter(
-        (id) => id !== 'DEALER',
-      );
-      const playerMentions = realPlayers.map((id) => `<@${id}>`).join(' ');
+      const realPlayers = Array.from(allPlayerIds).filter((user: any) => ({
+        idUser: user?.idUser,
+        name: user?.name,
+      }));
+      const playerMentions = realPlayers
+        .map((user: any) => `<@${user.name}>`)
+        .join(' ');
 
       const messageChannel = await this.getChannelMessage(message);
       if (messageChannel) {
-        const hasDealer = allPlayerIds.has('DEALER');
-        const is1v1WithDealer = hasDealer && realPlayers.length === 1;
-
-        let inviteMessage = '';
-
-        if (is1v1WithDealer) {
-          inviteMessage = `🎴 **Poker Invite (With Dealer)** 
-
-${playerMentions} chơi 1v1 với Dealer!
-
-📊 **Chi tiết:**
-- 💰 Số tiền cược: ${betAmount}
-- 🔄 Small Blind: 10, Big Blind: 20
-
-⏰ **Game sẽ tự động bắt đầu sau 30 giây!**`;
-        } else if (hasDealer) {
-          inviteMessage = `🎴 **Poker Invite (With Dealer)** 
-
-${playerMentions} được mời chơi Texas Hold'em với Dealer!
-
-📊 **Chi tiết:**
-- 👥 Người chơi: ${realPlayers.length}/10
-- 💰 Số tiền cược: ${betAmount}
-
-⏰ **Chọn trong 30 giây, game sẽ tự động bắt đầu!**`;
-        } else {
-          inviteMessage = `🎴 **Poker Invite** 
+        const inviteMessage = `🎴 **Poker Invite** 
 
 ${playerMentions} được mời chơi Texas Hold'em giữa các người chơi!
 
 📊 **Chi tiết:**
 - 👥 Người chơi: ${realPlayers.length}/10
-- 💰 Số tiền cược: ${betAmount}
+- 💰 Số tiền cược: ${betAmount} token
 ⏰ **Chọn trong 30 giây, game sẽ tự động bắt đầu!**`;
-        }
 
         const replyMessage = await messageChannel.reply({
           t: inviteMessage,
-          components: components, // Hiển thị buttons cho tất cả trường hợp
+          components: components,
+          mk: [{ type: EMarkdownType.PRE, s: 0, e: inviteMessage.length }], // Hiển thị buttons cho tất cả trường hợp
         });
 
         // Lưu message ID để có thể update sau này
@@ -217,14 +210,14 @@ ${playerMentions} được mời chơi Texas Hold'em giữa các người chơi!
         }
       }
     } catch (error) {
-      await this.sendMessage(
+      await this.replyMessage(
         message,
         `❌ Không thể tạo invite: ${error.message}`,
       );
     }
   }
 
-  private async sendMessage(
+  private async replyMessage(
     message: ChannelMessage,
     content: string,
   ): Promise<void> {
