@@ -412,7 +412,7 @@ ${playerStatusList}
       };
     }
 
-    const gameKey = `${clanId}_${channelId}`;
+    const gameKey = `${invite.clanId}_${invite.channelId}`;
     const playerTimeoutKey = `${gameKey}_${userId}`;
     const playerTimeout = this.playerTimeouts.get(playerTimeoutKey);
     if (playerTimeout) {
@@ -443,7 +443,7 @@ ${playerStatusList}
         !invite.declinedUsers.includes(id),
     );
     if (pendingPlayers.length === 0 && invite.confirmedUsers.length >= 1) {
-      const gameKey = `${clanId}_${channelId}`;
+      const gameKey = `${invite.clanId}_${channelId}`;
       const timeout = this.inviteTimeouts.get(gameKey);
       if (timeout) {
         clearTimeout(timeout);
