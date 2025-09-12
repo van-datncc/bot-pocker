@@ -126,7 +126,6 @@ export class PokerCommand extends CommandMessage {
         messageId,
         allPlayers,
         betAmount,
-        includeDealer,
       );
 
       if (!inviteResult.success) {
@@ -200,8 +199,6 @@ ${playerMentions} được mời chơi Texas Hold'em giữa các người chơi!
 📊 **Chi tiết:**
 - 👥 Người chơi: ${realPlayers.length}/10
 - 💰 Số tiền cược: ${betAmount}
-- 🔄 Small Blind: 10, Big Blind: 20
-
 ⏰ **Chọn trong 30 giây, game sẽ tự động bắt đầu!**`;
         }
 

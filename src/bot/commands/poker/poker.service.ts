@@ -2256,6 +2256,7 @@ ${dealerLine}🂠 Board: [ ${game.board.join(' ')} ]
     content: string,
     clanId?: string,
     channelId?: string,
+    components?: any[],
   ): Promise<void> {
     try {
       if (clanId && channelId) {
@@ -2265,7 +2266,9 @@ ${dealerLine}🂠 Board: [ ${game.board.join(' ')} ]
 
         if (channel) {
           await channel.sendEphemeral(userId, {
+            mk: [{ type: EMarkdownType.PRE, s: 0, e: content.length }],
             t: content,
+            components: components,
           });
         }
       } else {
@@ -2456,7 +2459,7 @@ ${dealerLine}🂠 Board: [ ${game.board.join(' ')} ]
       );
 
       const playerMentions = game.players
-        .map((p) => `${p.name} (<@${p.id}>)`)
+        .map((p) => `${p.name}`)
         .join(' ');
       // Không hiển thị dealer
       const dealerLine = '';
@@ -2491,15 +2494,13 @@ ${playerMentions}`;
           components,
         );
       } else {
-        const messageId = await this.sendChannelMessage(
-          game.clanId,
-          game.channelId,
-          messageContent,
-          components,
-        );
-        console.log('🎯 Message sent with ID:', messageId);
-        if (messageId) {
-          this.turnMessageIds.set(gameKey, messageId);
+        await this.sendPrivateMessage(currentPlayer.id, messageContent, game.clanId, game.channelId, components);
+
+        for (const player of game.players) {
+          if (player.id !== currentPlayer.id && player.id !== 'DEALER') {
+            const infoMessage = `⏳ Đang đến lượt ${currentPlayer.name} hành động.`;
+            await this.sendPrivateMessage(player.id, infoMessage, game.clanId, game.channelId);
+          }
         }
       }
 
@@ -3177,7 +3178,7 @@ ${playerMentions}`;
   private async endGameAfterRiver(game: Game): Promise<void> {
     try {
       // Gửi bài của từng user theo rank
-      await this.sendPlayerCardsByRank(game);
+      // await this.sendPlayerCardsByRank(game);
 
       // QUAN TRỌNG: Gọi showdown để xác định người thắng và thưởng tiền
       await this.handleShowdown(game);
