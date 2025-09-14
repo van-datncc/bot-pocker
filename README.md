@@ -1,98 +1,415 @@
-<p align="center">
-  <a href="http://nestjs.com/" target="blank"><img src="https://nestjs.com/img/logo-small.svg" width="120" alt="Nest Logo" /></a>
-</p>
+# 🃏 Mezon Poker Bot
 
-[circleci-image]: https://img.shields.io/circleci/build/github/nestjs/nest/master?token=abc123def456
-[circleci-url]: https://circleci.com/gh/nestjs/nest
+Bot Texas Hold'em Poker cho Discord sử dụng Mezon SDK với Node.js 20 + TypeScript + NestJS.
 
-  <p align="center">A progressive <a href="http://nodejs.org" target="_blank">Node.js</a> framework for building efficient and scalable server-side applications.</p>
-    <p align="center">
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/v/@nestjs/core.svg" alt="NPM Version" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/l/@nestjs/core.svg" alt="Package License" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/dm/@nestjs/common.svg" alt="NPM Downloads" /></a>
-<a href="https://circleci.com/gh/nestjs/nest" target="_blank"><img src="https://img.shields.io/circleci/build/github/nestjs/nest/master" alt="CircleCI" /></a>
-<a href="https://discord.gg/G7Qnnhy" target="_blank"><img src="https://img.shields.io/badge/discord-online-brightgreen.svg" alt="Discord"/></a>
-<a href="https://opencollective.com/nest#backer" target="_blank"><img src="https://opencollective.com/nest/backers/badge.svg" alt="Backers on Open Collective" /></a>
-<a href="https://opencollective.com/nest#sponsor" target="_blank"><img src="https://opencollective.com/nest/sponsors/badge.svg" alt="Sponsors on Open Collective" /></a>
-  <a href="https://paypal.me/kamilmysliwiec" target="_blank"><img src="https://img.shields.io/badge/Donate-PayPal-ff3f59.svg" alt="Donate us"/></a>
-    <a href="https://opencollective.com/nest#sponsor"  target="_blank"><img src="https://img.shields.io/badge/Support%20us-Open%20Collective-41B883.svg" alt="Support us"></a>
-  <a href="https://twitter.com/nestframework" target="_blank"><img src="https://img.shields.io/twitter/follow/nestframework.svg?style=social&label=Follow" alt="Follow us on Twitter"></a>
-</p>
-  <!--[![Backers on Open Collective](https://opencollective.com/nest/backers/badge.svg)](https://opencollective.com/nest#backer)
-  [![Sponsors on Open Collective](https://opencollective.com/nest/sponsors/badge.svg)](https://opencollective.com/nest#sponsor)-->
+## ✨ Tính năng
 
-## Description
+- 🎮 **Texas Hold'em Poker** - Chơi poker với bot dealer
+- 🎯 **Multi-game Support** - Nhiều game cùng lúc trong 1 channel
+- ⚡ **Immediate Start** - Game bắt đầu ngay khi đủ người tham gia
+- 📊 **Action History** - Hiển thị lịch sử hành động của người chơi
+- 🎲 **Hand Ranking** - Đánh giá bài chuẩn poker quốc tế
+- 💰 **Token System** - Tích hợp với hệ thống token Mezon
+- 🔄 **Real-time Updates** - Cập nhật trạng thái game real-time
 
-[Nest](https://github.com/nestjs/nest) framework TypeScript starter repository.
+## 🚀 Quick Start
 
-## Project setup
+### Yêu cầu hệ thống
+
+- **Node.js**: >= 20.0.0
+- **PostgreSQL**: >= 12.0
+- **Mezon Account**: Để lấy token
+
+### 1. Clone repository
 
 ```bash
-$ yarn install
+git clone <repository-url>
+cd bot-pocker
 ```
 
-## Compile and run the project
+### 2. Cài đặt dependencies
 
 ```bash
-# development
-$ yarn run start
-
-# watch mode
-$ yarn run start:dev
-
-# production mode
-$ yarn run start:prod
+npm install
+# hoặc
+yarn install
 ```
 
-## Run tests
+### 3. Cấu hình Environment Variables
+
+Tạo file `.env` trong thư mục gốc:
+
+```env
+# Database Configuration
+POSTGRES_HOST=localhost
+POSTGRES_PORT=5432
+POSTGRES_USER=your_username
+POSTGRES_PASSWORD=your_password
+POSTGRES_DB=mezon_bot
+
+# Mezon Configuration
+MEZON_TOKEN=your_mezon_token
+
+# Bot Configuration (Optional)
+BOT_ID=your_bot_id
+PORT=3000
+```
+
+### 4. Setup Database
 
 ```bash
-# unit tests
-$ yarn run test
+# Tạo database PostgreSQL
+createdb mezon_bot
 
-# e2e tests
-$ yarn run test:e2e
-
-# test coverage
-$ yarn run test:cov
+# Chạy migrations (nếu có)
+npm run migration:run
 ```
 
-## Deployment
-
-When you're ready to deploy your NestJS application to production, there are some key steps you can take to ensure it runs as efficiently as possible. Check out the [deployment documentation](https://docs.nestjs.com/deployment) for more information.
-
-If you are looking for a cloud-based platform to deploy your NestJS application, check out [Mau](https://mau.nestjs.com), our official platform for deploying NestJS applications on AWS. Mau makes deployment straightforward and fast, requiring just a few simple steps:
+### 5. Chạy ứng dụng
 
 ```bash
-$ yarn install -g @nestjs/mau
-$ mau deploy
+# Development mode
+npm run dev
+
+# Production mode
+npm run build
+npm run start:prod
 ```
 
-With Mau, you can deploy your application in just a few clicks, allowing you to focus on building features rather than managing infrastructure.
+## 🎮 Cách sử dụng
 
-## Resources
+### Lệnh Poker
 
-Check out a few resources that may come in handy when working with NestJS:
+#### Lệnh chính
 
-- Visit the [NestJS Documentation](https://docs.nestjs.com) to learn more about the framework.
-- For questions and support, please visit our [Discord channel](https://discord.gg/G7Qnnhy).
-- To dive deeper and get more hands-on experience, check out our official video [courses](https://courses.nestjs.com/).
-- Deploy your application to AWS with the help of [NestJS Mau](https://mau.nestjs.com) in just a few clicks.
-- Visualize your application graph and interact with the NestJS application in real-time using [NestJS Devtools](https://devtools.nestjs.com).
-- Need help with your project (part-time to full-time)? Check out our official [enterprise support](https://enterprise.nestjs.com).
-- To stay in the loop and get updates, follow us on [X](https://x.com/nestframework) and [LinkedIn](https://linkedin.com/company/nestjs).
-- Looking for a job, or have a job to offer? Check out our official [Jobs board](https://jobs.nestjs.com).
+- `!poker start @user1 @user2 @user3 ...` - Bắt đầu ván poker
+  - Tự động thêm người gọi lệnh vào danh sách
+  - Tối thiểu 2 người, tối đa 10 người
+  - Nếu không mention ai: tạo ván 1v1 với Dealer
 
-## Support
+#### Lệnh phụ
 
-Nest is an MIT-licensed open source project. It can grow thanks to the sponsors and support by the amazing backers. If you'd like to join them, please [read more here](https://docs.nestjs.com/support).
+- `!poker board` - Xem board hiện tại và pot
+- `!poker status` - Xem trạng thái game, lượt chơi, chip
+- `!poker bet <amount>` - Bet số tiền
+- `!poker raise <toTotal>` - Raise lên tổng số tiền
+- `!poker call` - Call bet hiện tại
+- `!poker check` - Check (không bet)
+- `!poker fold` - Fold (bỏ bài)
+- `!poker allin` - All-in (cược hết)
+- `!poker showdown` - Ép showdown ngay
+- `!poker end` - Kết thúc game (chỉ người tạo)
 
-## Stay in touch
+### Cách chơi
 
-- Author - [Kamil Myśliwiec](https://twitter.com/kammysliwiec)
-- Website - [https://nestjs.com](https://nestjs.com/)
-- Twitter - [@nestframework](https://twitter.com/nestframework)
+1. **Bắt đầu**: `!poker start @user1 @user2`
+2. **Bot sẽ**:
 
-## License
+   - Tạo game với danh sách người chơi
+   - Chờ người chơi tham gia (có thể bắt đầu ngay khi đủ người)
+   - Tự động phát 2 lá tẩy cho mỗi người
+   - Đặt Small Blind (10) và Big Blind (20)
+   - Bắt đầu vòng preflop
 
-Nest is [MIT licensed](https://github.com/nestjs/nest/blob/master/LICENSE).
+3. **Các vòng chơi**:
+   - **Preflop**: Chỉ có 2 lá tẩy
+   - **Flop**: Lật 3 lá community
+   - **Turn**: Lật thêm 1 lá
+   - **River**: Lật lá cuối
+   - **Showdown**: So sánh bài với Dealer
+
+## 🏗️ Kiến trúc
+
+### Cấu trúc thư mục
+
+```
+src/
+├── bot/
+│   ├── commands/           # Các lệnh bot
+│   │   ├── poker/         # Lệnh poker
+│   │   ├── admin/         # Lệnh admin
+│   │   └── system/        # Lệnh hệ thống
+│   ├── events/            # Event handlers
+│   ├── listeners/         # Message listeners
+│   ├── models/            # Database entities
+│   ├── services/          # Business logic
+│   └── utils/             # Utilities
+├── mezon/                 # Mezon SDK integration
+└── main.ts               # Entry point
+```
+
+### Công nghệ sử dụng
+
+- **Framework**: NestJS
+- **Database**: PostgreSQL + TypeORM
+- **SDK**: Mezon SDK
+- **Language**: TypeScript
+- **Runtime**: Node.js 20+
+
+## 🚀 Deployment
+
+### Docker Deployment
+
+1. **Tạo Dockerfile**:
+
+```dockerfile
+FROM node:20-alpine
+
+WORKDIR /app
+
+COPY package*.json ./
+RUN npm ci --only=production
+
+COPY dist ./dist
+
+EXPOSE 3000
+
+CMD ["node", "dist/main"]
+```
+
+2. **Tạo docker-compose.yml**:
+
+```yaml
+version: '3.8'
+
+services:
+  app:
+    build: .
+    ports:
+      - '3000:3000'
+    environment:
+      - POSTGRES_HOST=db
+      - POSTGRES_PORT=5432
+      - POSTGRES_USER=mezon
+      - POSTGRES_PASSWORD=password
+      - POSTGRES_DB=mezon_bot
+      - MEZON_TOKEN=${MEZON_TOKEN}
+    depends_on:
+      - db
+
+  db:
+    image: postgres:15-alpine
+    environment:
+      - POSTGRES_USER=mezon
+      - POSTGRES_PASSWORD=password
+      - POSTGRES_DB=mezon_bot
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+
+volumes:
+  postgres_data:
+```
+
+3. **Deploy**:
+
+```bash
+# Build và chạy
+docker-compose up -d
+
+# Xem logs
+docker-compose logs -f app
+```
+
+### VPS/Cloud Deployment
+
+1. **Cài đặt dependencies**:
+
+```bash
+# Ubuntu/Debian
+sudo apt update
+sudo apt install nodejs npm postgresql
+
+# CentOS/RHEL
+sudo yum install nodejs npm postgresql-server
+```
+
+2. **Setup PostgreSQL**:
+
+```bash
+# Tạo user và database
+sudo -u postgres psql
+CREATE USER mezon WITH PASSWORD 'password';
+CREATE DATABASE mezon_bot OWNER mezon;
+GRANT ALL PRIVILEGES ON DATABASE mezon_bot TO mezon;
+\q
+```
+
+3. **Deploy ứng dụng**:
+
+```bash
+# Clone và build
+git clone <repository-url>
+cd bot-pocker
+npm install
+npm run build
+
+# Chạy với PM2
+npm install -g pm2
+pm2 start dist/main.js --name "mezon-poker-bot"
+pm2 save
+pm2 startup
+```
+
+### Environment Variables
+
+| Variable            | Required | Description              | Example           |
+| ------------------- | -------- | ------------------------ | ----------------- |
+| `POSTGRES_HOST`     | ✅       | PostgreSQL host          | `localhost`       |
+| `POSTGRES_PORT`     | ✅       | PostgreSQL port          | `5432`            |
+| `POSTGRES_USER`     | ✅       | PostgreSQL username      | `mezon`           |
+| `POSTGRES_PASSWORD` | ✅       | PostgreSQL password      | `password`        |
+| `POSTGRES_DB`       | ✅       | PostgreSQL database name | `mezon_bot`       |
+| `MEZON_TOKEN`       | ✅       | Mezon API token          | `your_token_here` |
+| `BOT_ID`            | ❌       | Bot ID (optional)        | `bot_123`         |
+| `PORT`              | ❌       | Application port         | `3000`            |
+
+## 🔧 Development
+
+### Scripts
+
+```bash
+# Development
+npm run dev              # Chạy với watch mode
+npm run start:debug      # Chạy với debug mode
+
+# Building
+npm run build           # Build production
+npm run start:prod      # Chạy production build
+
+# Testing
+npm run test            # Chạy unit tests
+npm run test:watch      # Chạy tests với watch mode
+npm run test:cov        # Chạy tests với coverage
+npm run test:e2e        # Chạy e2e tests
+
+# Database
+npm run migration:generate  # Tạo migration mới
+npm run migration:run       # Chạy migrations
+npm run migration:revert    # Revert migration cuối
+
+# Code Quality
+npm run lint            # Chạy ESLint
+npm run format          # Format code với Prettier
+```
+
+### Cấu trúc Database
+
+#### User Entity
+
+```typescript
+{
+  user_id: string; // Discord user ID
+  username: string; // Username
+  display_name: string; // Display name
+  amount: number; // Token balance
+  roleClan: object; // Clan roles
+  createdAt: number; // Creation timestamp
+}
+```
+
+#### PokerGame Entity
+
+```typescript
+{
+  id: string;                // Game ID
+  clan_id: string;           // Clan ID
+  channel_id: string;        // Channel ID
+  creator_id: string;        // Creator user ID
+  status: string;            // Game status
+  pot: number;               // Total pot
+  current_bet: number;       // Current bet amount
+  round: string;             // Current round
+  players: object[];         // Players data
+  board: string[];           // Community cards
+  action_history: object[];  // Action history
+  createdAt: Date;           // Creation date
+  updatedAt: Date;           // Last update date
+}
+```
+
+## 🐛 Troubleshooting
+
+### Lỗi thường gặp
+
+1. **Database connection failed**
+
+   ```bash
+   # Kiểm tra PostgreSQL đang chạy
+   sudo systemctl status postgresql
+
+   # Kiểm tra connection
+   psql -h localhost -U mezon -d mezon_bot
+   ```
+
+2. **Mezon token invalid**
+
+   ```bash
+   # Kiểm tra token trong .env
+   echo $MEZON_TOKEN
+
+   # Test connection
+   curl -H "Authorization: Bearer $MEZON_TOKEN" https://api.mezon.vn/health
+   ```
+
+3. **Port already in use**
+
+   ```bash
+   # Tìm process đang dùng port
+   lsof -i :3000
+
+   # Kill process
+   kill -9 <PID>
+   ```
+
+### Logs
+
+```bash
+# Xem logs ứng dụng
+pm2 logs mezon-poker-bot
+
+# Xem logs database
+sudo journalctl -u postgresql
+
+# Xem logs system
+sudo journalctl -f
+```
+
+## 📝 API Reference
+
+### Poker Service Methods
+
+```typescript
+// Tạo game mới
+createGame(clanId: string, channelId: string, creatorId: string, mentionedUsers: User[]): Promise<GameResult>
+
+// Tham gia game
+joinGame(gameId: string, userId: string, channelId: string, clanId: string): Promise<GameResult>
+
+// Thực hiện hành động
+makeBet(gameId: string, userId: string, amount: number, channelId: string, clanId: string): Promise<GameResult>
+makeCall(gameId: string, userId: string, channelId: string, clanId: string): Promise<GameResult>
+makeRaise(gameId: string, userId: string, toTotal: number, channelId: string, clanId: string): Promise<GameResult>
+makeCheck(gameId: string, userId: string, channelId: string, clanId: string): Promise<GameResult>
+makeFold(gameId: string, userId: string, channelId: string, clanId: string): Promise<GameResult>
+makeAllIn(gameId: string, userId: string, channelId: string, clanId: string): Promise<GameResult>
+```
+
+## 🤝 Contributing
+
+1. Fork repository
+2. Tạo feature branch: `git checkout -b feature/amazing-feature`
+3. Commit changes: `git commit -m 'Add amazing feature'`
+4. Push branch: `git push origin feature/amazing-feature`
+5. Tạo Pull Request
+
+## 📄 License
+
+This project is licensed under the UNLICENSED License.
+
+## 🆘 Support
+
+Nếu gặp vấn đề, vui lòng tạo issue trên GitHub hoặc liên hệ team phát triển.
+
+---
+
+**Made with ❤️ by Mezon Team**
