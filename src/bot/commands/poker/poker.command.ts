@@ -29,18 +29,21 @@ export class PokerCommand extends CommandMessage {
       return;
     }
 
-    const command = args[0].toLowerCase();
+    const command = args[0];
     const commandArgs = args.slice(1);
 
+    console.log('command', command);
+    console.log('commandArgs', commandArgs);
+
     try {
-      switch (command) {
-        case 'start':
-          await this.handleStart(commandArgs, message);
+      switch (true) {
+        case Number(command) > 0:
+          await this.handleStart(commandArgs, message, Number(command));
           break;
         default:
           await this.replyMessage(
             message,
-            '❌ Lệnh không hợp lệ. Sử dụng: `!poker start [betAmount]`\n\n📖 **Hướng dẫn:**\n- `!poker start` - Tạo game giữa người chơi (mặc định)\n- `!poker start 2000` - Tạo game với mức cược 2000',
+            '❌ Lệnh không hợp lệ. Sử dụng: `!poker [betAmount]`\n\n📖 **Hướng dẫn:**\n- `!poker start` - Tạo game giữa người chơi (mặc định)\n- `!poker start 2000` - Tạo game với mức cược 2000',
           );
       }
     } catch (error) {
@@ -51,6 +54,7 @@ export class PokerCommand extends CommandMessage {
   private async handleStart(
     args: string[],
     message: ChannelMessage,
+    amountBet: number,
   ): Promise<void> {
     const mentions = message.mentions || [];
     const creatorId = message.sender_id;
@@ -58,9 +62,7 @@ export class PokerCommand extends CommandMessage {
     const channelId = message.channel_id!;
     const messageId = message.message_id!;
 
-    let betAmount = 1000;
-
-    console.log('mentions', mentions);
+    let betAmount = amountBet || 1000;
 
     if (
       mentions.length === 0 ||
@@ -74,9 +76,7 @@ export class PokerCommand extends CommandMessage {
     }
 
     // Check if first argument is a number (bet amount)
-    if (args.length > 0 && !isNaN(parseInt(args[0]))) {
-      betAmount = parseInt(args[0]);
-
+    if (args.length > 0) {
       if (betAmount <= 0) {
         await this.replyMessage(message, '❌ Số tiền cược phải lớn hơn 0');
         return;
@@ -109,7 +109,7 @@ export class PokerCommand extends CommandMessage {
     }
 
     if (allPlayerIds.size > 8) {
-      await this.replyMessage(message, '❌ Tối đa 10 người chơi');
+      await this.replyMessage(message, '❌ Tối đa 8 người chơi');
       return;
     }
 
