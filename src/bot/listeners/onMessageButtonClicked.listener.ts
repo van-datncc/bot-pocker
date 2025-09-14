@@ -2,18 +2,12 @@ import { OnEvent } from '@nestjs/event-emitter';
 import { Events } from 'mezon-sdk';
 import { Injectable } from '@nestjs/common';
 import { RoleService } from '../commands/selfAssignableRoles/role.service';
-import { DauGiaService } from '../commands/auction/auction.service';
-import { DauGiaStartService } from '../commands/auction/auctionStart.service';
-import { MylistService } from '../commands/mylist/mylist.service';
 import { PokerService } from '../commands/poker/poker.service';
 
 @Injectable()
 export class ListenerMessageButtonClicked {
   constructor(
     private roleService: RoleService,
-    private dauGiaService: DauGiaService,
-    private dauGiaStartService: DauGiaStartService,
-    private mylistService: MylistService,
     private pokerService: PokerService,
   ) {}
 
@@ -31,28 +25,9 @@ export class ListenerMessageButtonClicked {
       const args = data.button_id.split('_');
       const buttonConfirmType = args[0];
 
-      console.log(
-        '🔍 Button type detected:',
-        buttonConfirmType,
-        'from args:',
-        args,
-      );
-
       switch (buttonConfirmType) {
         case 'role':
           this.handleSelectRole(data);
-          break;
-        case 'daugia':
-          this.handleDaugia(data);
-          break;
-        case 'joinauction':
-          this.handleJoinAuction(data);
-          break;
-        case 'userjoinauction':
-          this.handleUserJoinAuction(data);
-          break;
-        case 'updatedaugia':
-          this.handleUpdateDaugia(data);
           break;
         case 'poker':
           this.handlePoker(data);
@@ -69,37 +44,6 @@ export class ListenerMessageButtonClicked {
   async handleSelectRole(data) {
     try {
       await this.roleService.handleSelectRole(data);
-    } catch (error) {
-      console.log('ERORR handleSelectPoll', error);
-    }
-  }
-
-  async handleDaugia(data) {
-    try {
-      await this.dauGiaService.handleSelectDauGia(data);
-    } catch (error) {
-      console.log('ERORR handleSelectPoll', error);
-    }
-  }
-  async handleJoinAuction(data) {
-    try {
-      await this.dauGiaStartService.handleJoinAuction(data);
-    } catch (error) {
-      console.log('ERORR handleSelectPoll', error);
-    }
-  }
-
-  async handleUserJoinAuction(data) {
-    try {
-      await this.dauGiaStartService.handleUserJoinAuction(data);
-    } catch (error) {
-      console.log('ERORR handleSelectPoll', error);
-    }
-  }
-
-  async handleUpdateDaugia(data) {
-    try {
-      await this.mylistService.handleUpdateDaugia(data);
     } catch (error) {
       console.log('ERORR handleSelectPoll', error);
     }
@@ -153,9 +97,15 @@ export class ListenerMessageButtonClicked {
   // Xử lý button tham gia poker
   async handlePokerJoin(data) {
     try {
-      console.log('🔍 handlePokerJoin data:', data);
       const gameId = this.extractGameIdFromData(data);
       if (!gameId) {
+        return;
+      }
+      const invite = this.pokerService.getGameInvite(gameId);
+      if (
+        !invite ||
+        !invite.mentionedUsers.some((u) => u.idUser === data.user_id)
+      ) {
         return;
       }
 
@@ -233,9 +183,16 @@ export class ListenerMessageButtonClicked {
         return;
       }
 
+      const gameId = this.extractGameIdFromData(data);
+      if (!gameId) {
+        console.log('❌ Không tìm thấy gameId cho call button');
+        return;
+      }
+
       const result = await this.pokerService.makeCall(
         clanId,
         channelId,
+        gameId,
         data.message_id,
         userId,
       );
@@ -264,9 +221,16 @@ export class ListenerMessageButtonClicked {
         return;
       }
 
+      const gameId = this.extractGameIdFromData(data);
+      if (!gameId) {
+        console.log('❌ Không tìm thấy gameId cho check button');
+        return;
+      }
+
       const result = await this.pokerService.makeCheck(
         clanId,
         channelId,
+        gameId,
         data.message_id,
         userId,
       );
@@ -304,9 +268,16 @@ export class ListenerMessageButtonClicked {
         return;
       }
 
+      const gameId = this.extractGameIdFromData(data);
+      if (!gameId) {
+        console.log('❌ Không tìm thấy gameId cho raise button');
+        return;
+      }
+
       const result = await this.pokerService.makeRaiseByBetAmount(
         clanId,
         channelId,
+        gameId,
         data.message_id,
         userId,
       );
@@ -351,9 +322,16 @@ export class ListenerMessageButtonClicked {
         return;
       }
 
+      const gameId = this.extractGameIdFromData(data);
+      if (!gameId) {
+        console.log('❌ Không tìm thấy gameId cho all-in button');
+        return;
+      }
+
       const result = await this.pokerService.makeAllIn(
         clanId,
         channelId,
+        gameId,
         data.message_id,
         userId,
       );
@@ -381,9 +359,16 @@ export class ListenerMessageButtonClicked {
         return;
       }
 
+      const gameId = this.extractGameIdFromData(data);
+      if (!gameId) {
+        console.log('❌ Không tìm thấy gameId cho fold button');
+        return;
+      }
+
       const result = await this.pokerService.makeFold(
         clanId,
         channelId,
+        gameId,
         userId,
         data.message_id,
       );

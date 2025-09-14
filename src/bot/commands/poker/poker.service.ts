@@ -35,14 +35,23 @@ export interface Game {
   round: 'waiting' | 'preflop' | 'flop' | 'turn' | 'river' | 'showdown';
   dealerButton: number;
   currentPlayerIndex: number;
-  smallBlind: number;
-  bigBlind: number;
   isActive: boolean;
   hasRaiseInRound: boolean; // Track if anyone has raised in current round
   betAmount: number; // Amount of money each player bet to join the game
 
   lastAggressorIndex: number | null; // người raise/bet gần nhất trong round
   toActIds: string[]; // danh sách playerId còn phải hành động trước khi đóng round
+  actionHistory: PlayerAction[]; // Lịch sử action của người chơi
+}
+
+export interface PlayerAction {
+  playerId: string;
+  playerName: string;
+  action: 'bet' | 'call' | 'raise' | 'check' | 'fold' | 'allin';
+  amount?: number;
+  totalBet?: number;
+  timestamp: Date;
+  round: string;
 }
 
 export interface GameResult {
@@ -97,7 +106,7 @@ export class PokerService {
   private insufficientFundsTimeouts: Map<string, NodeJS.Timeout> = new Map(); // Timeout cho người chơi không đủ tiền
   private insufficientFundsMessageIds: Map<string, string> = new Map(); // Lưu message ID của insufficient funds messages
 
-  private readonly SUITS = ['♠️', '♥️', '♦️', '♣️'];
+  private readonly SUITS = ['♠', '♥', '♦', '♣'];
   private readonly RANKS = [
     '2',
     '3',
@@ -114,12 +123,91 @@ export class PokerService {
     'A',
   ];
   private readonly STARTING_CHIPS = 1000;
-  private readonly SMALL_BLIND = 10;
-  private readonly BIG_BLIND = 20;
-  private readonly DEAL_DELAY = 5000; // 30 seconds
+  private readonly DEAL_DELAY = 100; // 30 seconds
   private readonly INVITE_TIMEOUT = 30000; // 30 giây cho mỗi người chơi
   private readonly TURN_TIMEOUT = 30000; // 30 giây cho mỗi lượt
   private readonly REVEAL_DELAY_MS = 2000; // 2s trước khi mở mỗi street
+
+  // Helper method để tạo gameKey với gameId
+  private createGameKey(
+    clanId: string,
+    channelId: string,
+    gameId: string,
+  ): string {
+    return `${clanId}_${channelId}_${gameId}`;
+  }
+
+  // Helper method để tạo gameKey cho invite (chưa có gameId)
+  private createInviteKey(clanId: string, channelId: string): string {
+    return `${clanId}_${channelId}`;
+  }
+
+  // Helper method để thêm action vào history
+  private addActionToHistory(
+    game: Game,
+    playerId: string,
+    action: 'bet' | 'call' | 'raise' | 'check' | 'fold' | 'allin',
+    amount?: number,
+    totalBet?: number,
+  ): void {
+    const player = game.players.find((p) => p.id === playerId);
+    if (player) {
+      const playerAction: PlayerAction = {
+        playerId,
+        playerName: player.name,
+        action,
+        amount,
+        totalBet,
+        timestamp: new Date(),
+        round: game.round,
+      };
+      game.actionHistory.push(playerAction);
+    }
+  }
+
+  // Helper method để format action history
+  private formatActionHistory(game: Game): string {
+    if (game.actionHistory.length === 0) {
+      return '';
+    }
+
+    // Lấy 5 action gần nhất
+    const recentActions = game.actionHistory.slice(-5);
+
+    const actionTexts = recentActions.map((action) => {
+      const actionEmoji = {
+        bet: '💰',
+        call: '📞',
+        raise: '📈',
+        check: '✅',
+        fold: '📄',
+        allin: '🔥',
+      }[action.action];
+
+      let actionText = `${actionEmoji} **${action.playerName}** ${action.action.toUpperCase()}`;
+
+      if (
+        action.amount &&
+        action.action !== 'check' &&
+        action.action !== 'fold'
+      ) {
+        actionText += ` ${action.amount.toLocaleString()} 🪙`;
+      }
+
+      if (
+        action.totalBet &&
+        (action.action === 'bet' ||
+          action.action === 'raise' ||
+          action.action === 'allin')
+      ) {
+        actionText += ` (Total: ${action.totalBet.toLocaleString()})`;
+      }
+
+      return actionText;
+    });
+
+    return `\n📋 **Action History:**\n${actionTexts.join('\n')}\n`;
+  }
 
   constructor(
     @InjectRepository(PokerGame)
@@ -131,7 +219,6 @@ export class PokerService {
     this.client = this.mezonClientService.getClient();
   }
 
-  // Utility: find invite by gameId
   public getGameInvite(gameId: string): PokerInvite | null {
     for (const [key, invite] of this.gameInvites.entries()) {
       if (invite.gameId === gameId) {
@@ -297,8 +384,8 @@ export class PokerService {
       };
     }
 
-    const gameKey = `${invite.clanId}_${invite.channelId}`;
-    const playerTimeoutKey = `${gameKey}_${userId}`;
+    const inviteKey = this.createInviteKey(invite.clanId, invite.channelId);
+    const playerTimeoutKey = `${inviteKey}_${userId}`;
     const playerTimeout = this.playerTimeouts.get(playerTimeoutKey);
     if (playerTimeout) {
       clearTimeout(playerTimeout);
@@ -328,13 +415,13 @@ export class PokerService {
         !invite.declinedUsers.includes(id.idUser),
     );
     if (pendingPlayers.length === 0 && invite.confirmedUsers.length >= 2) {
-      const gameKey = `${invite.clanId}_${channelId}`;
-      const timeout = this.inviteTimeouts.get(gameKey);
+      const inviteKey = this.createInviteKey(invite.clanId, channelId);
+      const timeout = this.inviteTimeouts.get(inviteKey);
       if (timeout) {
         clearTimeout(timeout);
-        this.inviteTimeouts.delete(gameKey);
+        this.inviteTimeouts.delete(inviteKey);
       }
-      await this.startGameFromInvite(gameKey, messageId);
+      await this.startGameFromInvite(inviteKey, messageId);
 
       return {
         success: true,
@@ -362,14 +449,14 @@ export class PokerService {
     allPlayers: { idUser: string; name: string }[],
     betAmount: number = 1000,
   ): Promise<InviteResult> {
-    const gameKey = `${clanId}_${channelId}`;
+    const inviteKey = this.createInviteKey(clanId, channelId);
 
-    // Kiểm tra xem đã có game active hoặc invite chưa
-    if (this.activeGames.has(gameKey) || this.gameInvites.has(gameKey)) {
+    // Kiểm tra xem đã có invite chưa (không kiểm tra activeGames vì giờ có thể có nhiều game)
+    if (this.gameInvites.has(inviteKey)) {
       return {
         success: false,
         gameId: '',
-        message: 'Đã có game hoặc invite đang diễn ra trong channel này',
+        message: 'Đã có invite đang diễn ra trong channel này',
       };
     }
 
@@ -390,20 +477,20 @@ export class PokerService {
       betAmount,
     };
 
-    this.gameInvites.set(gameKey, invite);
+    this.gameInvites.set(inviteKey, invite);
 
     // Tạo timeout cho từng người chơi (trừ người tạo lệnh vì họ đã tự động tham gia)
     for (const playerId of realPlayers) {
       if (playerId.idUser !== creatorId) {
-        const playerTimeoutKey = `${gameKey}_${playerId}`;
+        const playerTimeoutKey = `${inviteKey}_${playerId}`;
         const timeout = setTimeout(async () => {
           console.log(
             '⏰ Player timeout triggered for:',
             playerId,
-            'in gameKey:',
-            gameKey,
+            'in inviteKey:',
+            inviteKey,
           );
-          await this.handlePlayerTimeout(gameKey, playerId.idUser);
+          await this.handlePlayerTimeout(inviteKey, playerId.idUser);
         }, this.INVITE_TIMEOUT);
 
         this.playerTimeouts.set(playerTimeoutKey, timeout);
@@ -412,12 +499,12 @@ export class PokerService {
 
     // Set timeout chung để start game sau khi tất cả timeout
     const gameTimeout = setTimeout(async () => {
-      if (this.gameInvites.has(gameKey)) {
-        await this.startGameFromInvite(gameKey);
+      if (this.gameInvites.has(inviteKey)) {
+        await this.startGameFromInvite(inviteKey);
       }
     }, this.INVITE_TIMEOUT);
 
-    this.inviteTimeouts.set(gameKey, gameTimeout);
+    this.inviteTimeouts.set(inviteKey, gameTimeout);
 
     return {
       success: true,
@@ -428,10 +515,10 @@ export class PokerService {
 
   // Xử lý khi người chơi hết thời gian phản hồi
   private async handlePlayerTimeout(
-    gameKey: string,
+    inviteKey: string,
     playerId: string,
   ): Promise<void> {
-    const invite = this.gameInvites.get(gameKey);
+    const invite = this.gameInvites.get(inviteKey);
     if (!invite) return;
 
     // Xóa player khỏi danh sách pending nếu chưa confirm
@@ -456,7 +543,7 @@ export class PokerService {
       }
     }
 
-    const playerTimeoutKey = `${gameKey}_${playerId}`;
+    const playerTimeoutKey = `${inviteKey}_${playerId}`;
     const timeout = this.playerTimeouts.get(playerTimeoutKey);
     if (timeout) {
       clearTimeout(timeout);
@@ -471,8 +558,8 @@ export class PokerService {
     userId: string,
     response: 'join' | 'decline',
   ): Promise<GameResult> {
-    const gameKey = `${clanId}_${channelId}`;
-    const invite = this.gameInvites.get(gameKey);
+    const inviteKey = this.createInviteKey(clanId, channelId);
+    const invite = this.gameInvites.get(inviteKey);
 
     if (!invite || invite.gameId !== gameId) {
       return {
@@ -509,14 +596,14 @@ export class PokerService {
   }
 
   private async startGameFromInvite(
-    gameKey: string,
+    inviteKey: string,
     messageId?: string | undefined,
   ): Promise<void> {
-    const invite = this.gameInvites.get(gameKey);
+    const invite = this.gameInvites.get(inviteKey);
     if (!invite) {
       console.log(
-        '🎮 startGameFromInvite: No invite found for gameKey:',
-        gameKey,
+        '🎮 startGameFromInvite: No invite found for inviteKey:',
+        inviteKey,
       );
       return;
     }
@@ -524,18 +611,18 @@ export class PokerService {
     console.log('🎮 startGameFromInvite called:', invite);
 
     // Delete invite immediately to prevent duplicate processing
-    this.gameInvites.delete(gameKey);
+    this.gameInvites.delete(inviteKey);
 
-    const timeout = this.inviteTimeouts.get(gameKey);
+    const timeout = this.inviteTimeouts.get(inviteKey);
     if (timeout) {
       clearTimeout(timeout);
-      this.inviteTimeouts.delete(gameKey);
+      this.inviteTimeouts.delete(inviteKey);
     }
 
-    const updateInterval = this.inviteUpdateIntervals.get(gameKey);
+    const updateInterval = this.inviteUpdateIntervals.get(inviteKey);
     if (updateInterval) {
       clearInterval(updateInterval);
-      this.inviteUpdateIntervals.delete(gameKey);
+      this.inviteUpdateIntervals.delete(inviteKey);
     }
 
     // Nếu không có ai confirm, hủy game
@@ -629,19 +716,18 @@ export class PokerService {
     playerIds: string[],
     betAmount: number = 1000,
   ): Promise<Game> {
-    const gameKey = `${clanId}_${channelId}`;
+    const gameId = `poker_${Date.now()}`;
+    const gameKey = this.createGameKey(clanId, channelId, gameId);
     console.log('🎮 startGame called:', {
       creatorId,
       clanId,
       channelId,
       playerIds,
+      gameId,
       gameKey,
     });
 
-    if (this.activeGames.has(gameKey)) {
-      console.log('❌ Game already exists for key:', gameKey);
-      throw new Error('Đã có game đang chạy trong channel này');
-    }
+    // Không cần kiểm tra gameKey vì giờ mỗi game có key riêng
 
     const deck = this.createDeck();
     this.shuffleDeck(deck);
@@ -739,7 +825,7 @@ export class PokerService {
     });
 
     const game: Game = {
-      id: `poker_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`,
+      id: gameId,
       clanId,
       channelId,
       createdAt: new Date(),
@@ -752,13 +838,12 @@ export class PokerService {
       round: 'waiting', // Chờ phát bài
       dealerButton: 0,
       currentPlayerIndex: 0,
-      smallBlind: this.SMALL_BLIND,
-      bigBlind: this.BIG_BLIND,
       isActive: true,
       hasRaiseInRound: false,
       betAmount, // Store the bet amount used for this game
       lastAggressorIndex: null,
       toActIds: [],
+      actionHistory: [],
     };
 
     try {
@@ -789,7 +874,6 @@ export class PokerService {
 
       // Tạo timeout để phát bài sau 30 giây
       const timeout = setTimeout(async () => {
-        console.log('⏰ Deal cards timeout triggered for gameKey:', gameKey);
         await this.dealCardsAndStartGame(gameKey);
       }, this.DEAL_DELAY);
 
@@ -804,8 +888,12 @@ export class PokerService {
     }
   }
 
-  async getActiveGame(clanId: string, channelId: string): Promise<Game | null> {
-    const gameKey = `${clanId}_${channelId}`;
+  async getActiveGame(
+    clanId: string,
+    channelId: string,
+    gameId: string,
+  ): Promise<Game | null> {
+    const gameKey = this.createGameKey(clanId, channelId, gameId);
     console.log('🔍 Looking for active game with key:', gameKey);
     console.log(
       '📋 Available active games:',
@@ -835,10 +923,11 @@ export class PokerService {
   async makeBet(
     clanId: string,
     channelId: string,
+    gameId: string,
     playerId: string,
     amount: number,
   ): Promise<GameResult> {
-    const game = await this.getActiveGame(clanId, channelId);
+    const game = await this.getActiveGame(clanId, channelId, gameId);
     if (!game) {
       return { success: false, message: 'Không có game nào đang diễn ra' };
     }
@@ -920,13 +1009,17 @@ export class PokerService {
 
       // Lưu message ID để có thể xóa sau này
       if (sendMessage) {
-        const gameKey = `${game.clanId}_${game.channelId}`;
+        const gameKey = this.createGameKey(
+          game.clanId,
+          game.channelId,
+          game.id,
+        );
         const messageKey = `insufficient_${gameKey}_${playerId}`;
         this.insufficientFundsMessageIds.set(messageKey, sendMessage);
       }
 
       // Set timeout cho insufficient funds (30 giây)
-      const gameKey = `${game.clanId}_${game.channelId}`;
+      const gameKey = this.createGameKey(game.clanId, game.channelId, game.id);
       const timeoutKey = `insufficient_${gameKey}_${playerId}`;
       const timeout = setTimeout(() => {
         this.handleInsufficientFundsTimeout(game, playerId);
@@ -957,7 +1050,7 @@ export class PokerService {
     await this.saveGameToDatabase(game);
 
     // Xóa turn message khi người chơi đã hành động
-    const gameKey = `${game.clanId}_${game.channelId}`;
+    const gameKey = this.createGameKey(game.clanId, game.channelId, game.id);
     const turnMessageId = this.turnMessageIds.get(gameKey);
     if (turnMessageId) {
       await this.deleteChannelMessage(
@@ -979,6 +1072,15 @@ export class PokerService {
     // Xóa insufficient funds message nếu có
     await this.clearInsufficientFundsMessage(game, playerId);
 
+    // Thêm action vào history
+    this.addActionToHistory(
+      game,
+      playerId,
+      'bet',
+      amount,
+      currentPlayer.currentBet,
+    );
+
     await this.moveToNextPlayer(game);
 
     return { success: true, message: `Bet ${amount}`, game };
@@ -987,10 +1089,11 @@ export class PokerService {
   async makeRaise(
     clanId: string,
     channelId: string,
+    gameId: string,
     playerId: string,
     toTotal: number,
   ): Promise<GameResult> {
-    const game = await this.getActiveGame(clanId, channelId);
+    const game = await this.getActiveGame(clanId, channelId, gameId);
     if (!game) {
       return { success: false, message: 'Không có game nào đang diễn ra' };
     }
@@ -1004,20 +1107,14 @@ export class PokerService {
       return { success: false, message: 'Bạn đã fold' };
     }
 
-    console.log('currentPlayer', currentPlayer);
-
     const amountToAdd = toTotal - currentPlayer.currentBet;
     if (amountToAdd <= 0 || amountToAdd > currentPlayer.chips) {
       return { success: false, message: 'Số tiền raise không hợp lệ' };
     }
 
-    console.log(213);
-
     if (toTotal <= game.currentBet) {
       return { success: false, message: 'Raise phải lớn hơn current bet' };
     }
-
-    console.log(123);
 
     // Kiểm tra tiền từ database
     const user = await this.userRepository.findOne({
@@ -1069,13 +1166,17 @@ export class PokerService {
 
       // Lưu message ID để có thể xóa sau này
       if (sendMessage) {
-        const gameKey = `${game.clanId}_${game.channelId}`;
+        const gameKey = this.createGameKey(
+          game.clanId,
+          game.channelId,
+          game.id,
+        );
         const messageKey = `insufficient_${gameKey}_${playerId}`;
         this.insufficientFundsMessageIds.set(messageKey, sendMessage);
       }
 
       // Set timeout cho insufficient funds (30 giây)
-      const gameKey = `${game.clanId}_${game.channelId}`;
+      const gameKey = this.createGameKey(game.clanId, game.channelId, game.id);
       const timeoutKey = `insufficient_${gameKey}_${playerId}`;
       const timeout = setTimeout(() => {
         this.handleInsufficientFundsTimeout(game, playerId);
@@ -1108,7 +1209,7 @@ export class PokerService {
     await this.saveGameToDatabase(game);
 
     // Xóa turn message khi người chơi đã hành động
-    const gameKey = `${game.clanId}_${game.channelId}`;
+    const gameKey = this.createGameKey(game.clanId, game.channelId, game.id);
     const turnMessageId = this.turnMessageIds.get(gameKey);
     if (turnMessageId) {
       await this.deleteChannelMessage(
@@ -1130,6 +1231,9 @@ export class PokerService {
     // Xóa insufficient funds message nếu có
     await this.clearInsufficientFundsMessage(game, playerId);
 
+    // Thêm action vào history
+    this.addActionToHistory(game, playerId, 'raise', amountToAdd, toTotal);
+
     await this.moveToNextPlayer(game);
 
     return { success: true, message: `Raise to ${toTotal}`, game };
@@ -1138,10 +1242,11 @@ export class PokerService {
   async makeCall(
     clanId: string,
     channelId: string,
+    gameId: string,
     messageId: string,
     playerId: string,
   ): Promise<GameResult> {
-    const game = await this.getActiveGame(clanId, channelId);
+    const game = await this.getActiveGame(clanId, channelId, gameId);
     if (!game) {
       return { success: false, message: 'Không có game nào đang diễn ra' };
     }
@@ -1213,13 +1318,17 @@ export class PokerService {
 
       // Lưu message ID để có thể xóa sau này
       if (sendMessage) {
-        const gameKey = `${game.clanId}_${game.channelId}`;
+        const gameKey = this.createGameKey(
+          game.clanId,
+          game.channelId,
+          game.id,
+        );
         const messageKey = `insufficient_${gameKey}_${playerId}`;
         this.insufficientFundsMessageIds.set(messageKey, sendMessage);
       }
 
       // Set timeout cho insufficient funds (30 giây)
-      const gameKey = `${game.clanId}_${game.channelId}`;
+      const gameKey = this.createGameKey(game.clanId, game.channelId, game.id);
       const timeoutKey = `insufficient_${gameKey}_${playerId}`;
       const timeout = setTimeout(() => {
         this.handleInsufficientFundsTimeout(game, playerId);
@@ -1247,7 +1356,7 @@ export class PokerService {
 
     this.removeFromToAct(game, playerId);
 
-    const gameKey = `${game.clanId}_${game.channelId}`;
+    const gameKey = this.createGameKey(game.clanId, game.channelId, game.id);
     const turnMessageId = this.turnMessageIds.get(gameKey);
     if (turnMessageId) {
       await this.deleteChannelMessage(
@@ -1268,11 +1377,20 @@ export class PokerService {
     // Xóa insufficient funds message nếu có
     await this.clearInsufficientFundsMessage(game, playerId);
 
-    await this.sendChannelMessage(
-      game.clanId,
-      game.channelId,
-      `💰 **${currentPlayer.name}** CALL ${amountToCall.toLocaleString()} 🪙\n\n🎯 Pot: ${game.pot.toLocaleString()} 🪙 | Mức cược: ${game.currentBet.toLocaleString()} 🪙`,
+    // Thêm action vào history
+    this.addActionToHistory(
+      game,
+      playerId,
+      'call',
+      amountToCall,
+      currentPlayer.currentBet,
     );
+
+    // await this.sendChannelMessage(
+    //   game.clanId,
+    //   game.channelId,
+    //   `💰 **${currentPlayer.name}** CALL ${amountToCall.toLocaleString()} 🪙\n\n🎯 Pot: ${game.pot.toLocaleString()} 🪙 | Mức cược: ${game.currentBet.toLocaleString()} 🪙`,
+    // );
 
     await this.moveToNextPlayer(game);
 
@@ -1286,10 +1404,11 @@ export class PokerService {
   async makeCheck(
     clanId: string,
     channelId: string,
+    gameId: string,
     messageId: string,
     playerId: string,
   ): Promise<GameResult> {
-    const game = await this.getActiveGame(clanId, channelId);
+    const game = await this.getActiveGame(clanId, channelId, gameId);
 
     if (!game) {
       return { success: false, message: 'Không có game nào đang diễn ra' };
@@ -1317,7 +1436,7 @@ export class PokerService {
 
     this.removeFromToAct(game, playerId);
 
-    const gameKey = `${game.clanId}_${game.channelId}`;
+    const gameKey = this.createGameKey(game.clanId, game.channelId, game.id);
     const turnMessageId = this.turnMessageIds.get(gameKey);
     if (turnMessageId) {
       await this.deleteChannelMessage(
@@ -1328,6 +1447,9 @@ export class PokerService {
       this.turnMessageIds.delete(gameKey);
     }
 
+    // Thêm action vào history
+    this.addActionToHistory(game, playerId, 'check');
+
     await this.moveToNextPlayer(game);
 
     return { success: true, message: 'Check', game };
@@ -1336,10 +1458,11 @@ export class PokerService {
   async makeFold(
     clanId: string,
     channelId: string,
+    gameId: string,
     playerId: string,
     messageId?: string,
   ): Promise<GameResult> {
-    const game = await this.getActiveGame(clanId, channelId);
+    const game = await this.getActiveGame(clanId, channelId, gameId);
     if (!game) {
       return { success: false, message: 'Không có game nào đang diễn ra' };
     }
@@ -1365,7 +1488,7 @@ export class PokerService {
     // --- NEW ---
     this.removeFromToAct(game, playerId);
 
-    const gameKey = `${game.clanId}_${game.channelId}`;
+    const gameKey = this.createGameKey(game.clanId, game.channelId, game.id);
     const turnMessageId = this.turnMessageIds.get(gameKey);
     if (turnMessageId) {
       await this.deleteChannelMessage(
@@ -1387,6 +1510,9 @@ export class PokerService {
     // Xóa insufficient funds message nếu có
     await this.clearInsufficientFundsMessage(game, playerId);
 
+    // Thêm action vào history
+    this.addActionToHistory(game, playerId, 'fold');
+
     await this.moveToNextPlayer(game);
 
     return { success: true, message: 'Fold', game };
@@ -1395,10 +1521,11 @@ export class PokerService {
   async makeRaiseByBetAmount(
     clanId: string,
     channelId: string,
+    gameId: string,
     messageId: string,
     playerId: string,
   ): Promise<GameResult> {
-    const game = await this.getActiveGame(clanId, channelId);
+    const game = await this.getActiveGame(clanId, channelId, gameId);
     if (!game) {
       return { success: false, message: 'Không có game nào đang diễn ra' };
     }
@@ -1512,7 +1639,7 @@ export class PokerService {
     // );
 
     // Xóa turn message khi người chơi đã hành động
-    const gameKey = `${game.clanId}_${game.channelId}`;
+    const gameKey = this.createGameKey(game.clanId, game.channelId, game.id);
     const turnMessageId = this.turnMessageIds.get(gameKey);
     if (turnMessageId) {
       await this.deleteChannelMessage(
@@ -1531,6 +1658,9 @@ export class PokerService {
       this.insufficientFundsTimeouts.delete(timeoutKey);
     }
 
+    // Thêm action vào history
+    this.addActionToHistory(game, playerId, 'raise', raiseAmount, newTotalBet);
+
     await this.moveToNextPlayer(game);
 
     return {
@@ -1543,10 +1673,11 @@ export class PokerService {
   async makeAllIn(
     clanId: string,
     channelId: string,
+    gameId: string,
     messageId: string,
     playerId: string,
   ): Promise<GameResult> {
-    const game = await this.getActiveGame(clanId, channelId);
+    const game = await this.getActiveGame(clanId, channelId, gameId);
     if (!game) {
       return { success: false, message: 'Không có game nào đang diễn ra' };
     }
@@ -1610,7 +1741,7 @@ export class PokerService {
     );
 
     // Xóa turn message khi người chơi đã hành động
-    const gameKey = `${game.clanId}_${game.channelId}`;
+    const gameKey = this.createGameKey(game.clanId, game.channelId, game.id);
     const turnMessageId = this.turnMessageIds.get(gameKey);
     if (turnMessageId) {
       await this.deleteChannelMessage(
@@ -1620,6 +1751,9 @@ export class PokerService {
       );
       this.turnMessageIds.delete(gameKey);
     }
+
+    // Thêm action vào history
+    this.addActionToHistory(game, playerId, 'allin', allInAmount, newPlayerBet);
 
     await this.moveToNextPlayer(game);
 
@@ -1631,7 +1765,7 @@ export class PokerService {
   }
 
   private async moveToNextPlayer(game: Game): Promise<void> {
-    const gameKey = `${game.clanId}_${game.channelId}`;
+    const gameKey = this.createGameKey(game.clanId, game.channelId, game.id);
     this.clearTurnTimeout(gameKey);
 
     // 1) Nếu chỉ còn 1 người chưa fold => kết thúc hand sớm
@@ -1671,6 +1805,9 @@ export class PokerService {
 
     game.hasRaiseInRound = false; // Reset raise flag for new round
     game.lastAggressorIndex = null;
+
+    // Xóa action history khi chuyển round
+    game.actionHistory = [];
 
     // Advance round
     switch (game.round) {
@@ -1831,8 +1968,7 @@ export class PokerService {
       const winner = ranked[0].player;
       const winners = [winner];
 
-      let showdownMessage = `🎭 Kết quả cuối cùng:\n
-      Board: [ ${game.board[0]} ${game.board[1]} ${game.board[2]} ${game.board[3]} ]`;
+      let showdownMessage = `🎭 Kết quả cuối cùng:\nBoard: [ ${game.board[0]} ${game.board[1]} ${game.board[2]} ${game.board[3]} ${game.board[4]} ] \n`;
 
       ranked.forEach((item, index) => {
         const { player, rank } = item;
@@ -1896,7 +2032,7 @@ export class PokerService {
       winningHand = this.getRankName(rank.rank);
     }
 
-    const gameKey = `${game.clanId}_${game.channelId}`;
+    const gameKey = this.createGameKey(game.clanId, game.channelId, game.id);
     this.activeGames.delete(gameKey);
     this.gameInvites.delete(gameKey);
 
@@ -1948,7 +2084,7 @@ export class PokerService {
       game.isActive = false;
       await this.saveGameToDatabase(game);
 
-      const gameKey = `${game.clanId}_${game.channelId}`;
+      const gameKey = this.createGameKey(game.clanId, game.channelId, game.id);
       this.activeGames.delete(gameKey);
       this.gameInvites.delete(gameKey);
       return;
@@ -1976,7 +2112,7 @@ export class PokerService {
     await this.saveGameToDatabase(game);
 
     // Xóa game khỏi activeGames và cleanup timeout
-    const gameKey = `${game.clanId}_${game.channelId}`;
+    const gameKey = this.createGameKey(game.clanId, game.channelId, game.id);
     this.activeGames.delete(gameKey);
     this.gameInvites.delete(gameKey);
 
@@ -2144,7 +2280,7 @@ export class PokerService {
 
     try {
       // Xóa timeout cũ nếu có
-      const gameKey = `${game.clanId}_${game.channelId}`;
+      const gameKey = this.createGameKey(game.clanId, game.channelId, game.id);
       const oldTimeout = this.turnTimeouts.get(gameKey);
       if (oldTimeout) {
         clearTimeout(oldTimeout);
@@ -2273,11 +2409,6 @@ export class PokerService {
         },
       ];
 
-      console.log(
-        '🎯 Components to send:',
-        JSON.stringify(components, null, 2),
-      );
-
       const dealerLine = '';
 
       let boardDisplay = '';
@@ -2291,11 +2422,12 @@ export class PokerService {
         boardDisplay = `🂠 Board: [ ${game.board.join(' ')} ]`;
       }
 
+      const actionHistory = this.formatActionHistory(game);
+
       const messageContent = `👉 ${currentPlayer.name} Chọn — hành động: check/call/raise/fold | ⏰ 30s ⚠️ **Auto FOLD nếu không click button!**
 👉  Lượt Tiếp: ${game.players[game.dealerButton]?.name} | SB: ${game.players[game.dealerButton]?.name} | BB: ${game.players[(game.dealerButton + 1) % game.players.length]?.name}
 💰 Pot: ${game.pot.toLocaleString('vi-VN')} | Mức cược hiện tại: ${game.currentBet.toLocaleString('vi-VN')}
-${dealerLine}${boardDisplay}
-
+${dealerLine}${boardDisplay}${actionHistory}
 `;
 
       const existingMessageId = this.turnMessageIds.get(gameKey);
@@ -2349,7 +2481,7 @@ ${dealerLine}${boardDisplay}
 
   private async handleTurnTimeout(game: Game, playerId: string): Promise<void> {
     try {
-      const gameKey = `${game.clanId}_${game.channelId}`;
+      const gameKey = this.createGameKey(game.clanId, game.channelId, game.id);
 
       // Xóa turn message khi hết thời gian
       const turnMessageId = this.turnMessageIds.get(gameKey);
@@ -2367,7 +2499,7 @@ ${dealerLine}${boardDisplay}
 
       const player = game.players[game.currentPlayerIndex];
       if (player && player.id === playerId && !player.hasFolded) {
-        await this.makeFold(game.clanId, game.channelId, playerId);
+        await this.makeFold(game.clanId, game.channelId, game.id, playerId);
         await this.sendChannelMessage(
           game.clanId,
           game.channelId,
@@ -2690,12 +2822,12 @@ ${dealerLine}${boardDisplay}
       return hand;
     }
 
-    // Nếu có 7 lá, tìm combo 5 lá tốt nhất
-    if (hand.length === 7) {
+    // Nếu có 6 lá hoặc 7 lá, tìm combo 5 lá tốt nhất
+    if (hand.length >= 6) {
       let bestHand = hand.slice(0, 5);
       let bestRank = this.evaluateBasicHand(bestHand);
 
-      // Thử tất cả combo 5 lá từ 7 lá
+      // Thử tất cả combo 5 lá từ hand
       for (let i = 0; i < hand.length - 4; i++) {
         for (let j = i + 1; j < hand.length - 3; j++) {
           for (let k = j + 1; k < hand.length - 2; k++) {
@@ -2717,8 +2849,8 @@ ${dealerLine}${boardDisplay}
       return bestHand;
     }
 
-    // Fallback cho các trường hợp khác
-    return hand.slice(0, 5);
+    // Fallback cho các trường hợp khác (ít hơn 5 lá)
+    return hand.slice(0, Math.min(5, hand.length));
   }
 
   private evaluateBasicHand(hand: string[]): {
@@ -2800,6 +2932,7 @@ ${dealerLine}${boardDisplay}
   }
 
   private getCardValue(card: string): number {
+    // Lấy phần value trước ký tự chất cuối cùng
     const value = card.slice(0, -1);
     switch (value) {
       case 'A':
@@ -2819,11 +2952,13 @@ ${dealerLine}${boardDisplay}
   }
 
   private getCardSuit(card: string): string {
+    // Lấy ký tự cuối cùng (chất bài)
     return card.slice(-1);
   }
 
   private isFlush(suits: string[]): boolean {
-    return new Set(suits).size === 1;
+    // Phải có đúng 5 lá và tất cả cùng chất
+    return suits.length === 5 && new Set(suits).size === 1;
   }
 
   private isStraight(values: number[]): {
@@ -2897,7 +3032,7 @@ ${dealerLine}${boardDisplay}
     const activePlayers = game.players.filter(
       (p) => !p.hasFolded && p.id !== allInPlayerId,
     );
-    const gameKey = `${game.clanId}_${game.channelId}`;
+    const gameKey = this.createGameKey(game.clanId, game.channelId, game.id);
 
     for (const player of activePlayers) {
       const callAmount = game.currentBet - player.currentBet;
@@ -2952,7 +3087,7 @@ ${dealerLine}${boardDisplay}
     game: Game,
     playerId: string,
   ): Promise<void> {
-    const gameKey = `${game.clanId}_${game.channelId}`;
+    const gameKey = this.createGameKey(game.clanId, game.channelId, game.id);
     const currentGame = this.activeGames.get(gameKey);
 
     if (!currentGame) return;
@@ -2997,7 +3132,7 @@ ${dealerLine}${boardDisplay}
     game: Game,
     playerId: string,
   ): Promise<void> {
-    const gameKey = `${game.clanId}_${game.channelId}`;
+    const gameKey = this.createGameKey(game.clanId, game.channelId, game.id);
     const messageKey = `insufficient_${gameKey}_${playerId}`;
     const messageId = this.insufficientFundsMessageIds.get(messageKey);
     console.log('messageId1231', messageId);

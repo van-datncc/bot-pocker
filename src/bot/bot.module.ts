@@ -25,19 +25,10 @@ import { RoleCommand } from './commands/selfAssignableRoles/role.command';
 import { RoleService } from './commands/selfAssignableRoles/role.service';
 import { WhiteListAddCommand } from './commands/selfAssignableRoles/whiteList';
 // import { UnbanCommand } from './commands/ban/unban';
-import { DauGiaCommand } from './commands/auction/auction.command';
-import { DauGiaService } from './commands/auction/auction.service';
-import { Daugia } from './models/daugia.entity';
-import { DauGiaStartCommand } from './commands/auction/auctionStart.command';
 import { ScheduleModule } from '@nestjs/schedule';
-import { DauGiaStartService } from './commands/auction/auctionStart.service';
-import { BillAuction } from './models/billauction.entity';
 import { AccBalanceCommand } from './commands/system/system.command';
 import { ChkCommand } from './commands/admin/chk.command';
-import { ListBillCommand } from './commands/admin/listBill.command';
 import { RutCommand } from './commands/system/rut.command';
-import { MylistCommand } from './commands/mylist/mylist.command';
-import { MylistService } from './commands/mylist/mylist.service';
 import { PokerCommand } from './commands/poker/poker.command';
 import { PokerService } from './commands/poker/poker.service';
 import { PokerGame } from './models/poker.entity';
@@ -49,13 +40,7 @@ import { PokerGame } from './models/poker.entity';
     }),
     ScheduleModule.forRoot(),
     DiscoveryModule,
-    TypeOrmModule.forFeature([
-      User,
-      WelcomeMessage,
-      Daugia,
-      BillAuction,
-      PokerGame,
-    ]),
+    TypeOrmModule.forFeature([User, WelcomeMessage, PokerGame]),
     HttpModule,
   ],
   providers: [
@@ -75,17 +60,10 @@ import { PokerGame } from './models/poker.entity';
     RoleCommand,
     RoleService,
     WhiteListAddCommand,
-    DauGiaService,
     // UnbanCommand,
-    DauGiaCommand,
-    DauGiaStartCommand,
-    DauGiaStartService,
     AccBalanceCommand,
     ChkCommand,
-    ListBillCommand,
     RutCommand,
-    MylistCommand,
-    MylistService,
     PokerCommand,
     PokerService,
   ],

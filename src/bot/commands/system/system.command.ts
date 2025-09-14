@@ -6,7 +6,7 @@ import { User } from 'src/bot/models/user.entity';
 import { Repository } from 'typeorm';
 import { InjectRepository } from '@nestjs/typeorm';
 
-@Command('kttk')
+@Command('tk')
 export class AccBalanceCommand extends CommandMessage {
   constructor(
     clientService: MezonClientService,
