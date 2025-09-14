@@ -9,18 +9,17 @@ export class ListenerChannelMessage {
 
   @OnEvent(Events.ChannelMessage)
   async handleCommand(message: ChannelMessage) {
+    console.log('🔍 handleCommand message:', message);
     if (message.code) return;
     try {
       const content = message.content.t;
       if (typeof content == 'string' && content.trim()) {
         const firstLetter = content.trim()[0];
         switch (firstLetter) {
-          case '$':
+          case '*':
             await this.commandBase.execute(content, message);
             break;
-          case '!':
-            await this.commandBase.execute(content, message);
-            break;
+
           default:
             return;
         }
