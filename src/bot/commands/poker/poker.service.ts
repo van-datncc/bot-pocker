@@ -19,6 +19,7 @@ export interface Player {
   hole: string[];
   hasFolded: boolean;
   currentBet: number;
+  isAllIn: boolean; // Đánh dấu người chơi đã all-in thực sự
 }
 
 export interface Game {
@@ -744,6 +745,7 @@ export class PokerService {
         hole: [],
         hasFolded: false,
         currentBet: 0,
+        isAllIn: false,
       };
 
       players.push(player);
@@ -935,6 +937,11 @@ export class PokerService {
     game.pot += amountToAdd;
     game.currentBet = toTotal;
     game.hasRaiseInRound = true; // Mark that someone has raised in this round
+
+    // Nếu raise hết tiền thì đánh dấu all-in
+    if (currentPlayer.chips === 0) {
+      currentPlayer.isAllIn = true;
+    }
 
     // --- NEW: ghi nhận aggressor & bắt mọi người khác phải hành động lại
     game.lastAggressorIndex = game.currentPlayerIndex;
@@ -1535,6 +1542,7 @@ export class PokerService {
     // Đặt toàn bộ tiền vào pot, stack tại bàn của người chơi trở về 0 (đánh dấu all-in)
     currentPlayer.chips = 0;
     currentPlayer.currentBet = newPlayerBet;
+    currentPlayer.isAllIn = true; // Đánh dấu all-in thực sự
     game.pot += allInAmount;
 
     if (newPlayerBet > game.currentBet) {
@@ -1634,14 +1642,12 @@ export class PokerService {
         currentBet: p.currentBet,
         chips: p.chips,
       })),
-      allInPlayers: activePlayers
-        .filter((p) => p.chips === 0)
-        .map((p) => p.name),
+      allInPlayers: activePlayers.filter((p) => p.isAllIn).map((p) => p.name),
     });
 
     if (game.toActIds.length === 0 && allMatched) {
       // Kiểm tra xem có người chơi nào all-in không
-      const allInPlayers = activePlayers.filter((p) => p.chips === 0);
+      const allInPlayers = activePlayers.filter((p) => p.isAllIn);
 
       if (allInPlayers.length > 0) {
         // Có người all-in, hiển thị kết quả ngay lập tức
@@ -2002,6 +2008,7 @@ export class PokerService {
       p.hole = [];
       p.hasFolded = false;
       p.currentBet = 0;
+      p.isAllIn = false;
     }
 
     // Tạo bộ bài mới
@@ -2176,8 +2183,8 @@ export class PokerService {
       return;
     }
 
-    // Không gửi nút hành động cho người chơi đã all-in (chips = 0)
-    if (currentPlayer.chips === 0) {
+    // Không gửi nút hành động cho người chơi đã all-in
+    if (currentPlayer.isAllIn) {
       return;
     }
 
@@ -2217,8 +2224,11 @@ export class PokerService {
 
       const buttons: any[] = [];
 
-      // 1. CHECK BUTTON - hiển thị khi có thể check (không cần call thêm)
-      if (canCheck) {
+      // Kiểm tra xem có người chơi nào all-in không
+      const hasAnyAllIn = game.players.some((p) => !p.hasFolded && p.isAllIn);
+
+      // 1. CHECK BUTTON - Ẩn khi có người all-in (chỉ cho phép call/fold)
+      if (canCheck && !hasAnyAllIn) {
         buttons.push({
           id: `poker_check_${game.id}_${game.clanId}_${game.channelId}`,
           type: EMessageComponentType.BUTTON as any,
@@ -2242,11 +2252,8 @@ export class PokerService {
         });
       }
 
-      // 2. RAISE BUTTON - Ẩn nếu có bất kỳ người chơi nào đang all-in
-      const existsAllInPlayer = game.players.some(
-        (p) => p.chips === 0 && !p.hasFolded,
-      );
-      if (!existsAllInPlayer) {
+      // 2. RAISE BUTTON - Ẩn khi bàn có người all-in (chỉ còn call/fold)
+      if (!hasAnyAllIn) {
         const raiseAmount = game.betAmount; // Raise thêm số tiền bằng bet amount ban đầu
         const totalAfterRaise = game.currentBet + raiseAmount;
         const playerNeedsToRaise = totalAfterRaise - currentPlayer.currentBet;
@@ -2317,16 +2324,14 @@ export class PokerService {
 
       // Kiểm tra xem có người chơi nào all-in không
       const allInPlayers = game.players.filter(
-        (p) => p.chips === 0 && !p.hasFolded,
+        (p) => p.isAllIn && !p.hasFolded,
       );
       const allInMessage =
         allInPlayers.length > 0
-          ? `🔥 **${allInPlayers.map((p) => p.name).join(', ')} ALL-IN!**\n`
+          ? `🔥 **${allInPlayers.map((p) => p.name).join(', ')} ALL-IN!** (Chỉ có thể Call hoặc Fold)\n`
           : '';
 
-      const messageContent = `${allInMessage}👉 ${currentPlayer.name} Chọn — hành động: ${
-        existsAllInPlayer ? 'check/call/fold' : 'check/call/raise/fold'
-      } | ⏰ 30s ⚠️ **Auto FOLD nếu không click button!**
+      const messageContent = `${allInMessage}👉 ${currentPlayer.name} Chọn — hành động: ${hasAnyAllIn ? 'call/fold' : 'check/call/raise/fold'} | ⏰ 30s ⚠️ **Auto FOLD nếu không click button!**
 👉  Lượt Tiếp: ${game.players[game.dealerButton]?.name} | SB: ${game.players[game.dealerButton]?.name} | BB: ${game.players[(game.dealerButton + 1) % game.players.length]?.name}
 💸 Pot: ${game.pot.toLocaleString('vi-VN')} | Mức cược hiện tại: ${game.currentBet.toLocaleString('vi-VN')}
 ${dealerLine}${boardDisplay}${actionHistory}
@@ -3061,7 +3066,7 @@ ${dealerLine}${boardDisplay}${actionHistory}
     );
     if (game.toActIds.length === 0 && allMatched) {
       // Kiểm tra xem có người chơi nào all-in không
-      const allInPlayers = activePlayers.filter((p) => p.chips === 0);
+      const allInPlayers = activePlayers.filter((p) => p.isAllIn);
 
       if (allInPlayers.length > 0) {
         // Có người all-in, hiển thị kết quả ngay lập tức
