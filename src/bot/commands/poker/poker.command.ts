@@ -25,7 +25,7 @@ export class PokerCommand extends CommandMessage {
 
   async execute(args: string[], message: ChannelMessage): Promise<void> {
     if (!args || args.length === 0) {
-      await this.replyMessage(message, '❌ Sử dụng: `!poker <command> [args]`');
+      await this.replyMessage(message, '❌ Sử dụng: `*poker <command> [args]`');
       return;
     }
 
@@ -43,7 +43,7 @@ export class PokerCommand extends CommandMessage {
         default:
           await this.replyMessage(
             message,
-            '❌ Lệnh không hợp lệ. Sử dụng: `!poker [betAmount]`\n\n📖 **Hướng dẫn:**\n- `!poker start` - Tạo game giữa người chơi (mặc định)\n- `!poker start 2000` - Tạo game với mức cược 2000',
+            '❌ Lệnh không hợp lệ. Sử dụng: `*poker [betAmount]`\n📖 **Hướng dẫn:**\n- `*poker start` - Tạo game giữa người chơi (mặc định)\n- `*poker start 2000` - Tạo game với mức cược 2000',
           );
       }
     } catch (error) {

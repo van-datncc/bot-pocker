@@ -74,7 +74,6 @@ export class ListenerMessageButtonClicked {
     }
   }
 
-  // Xử lý button tham gia poker
   async handlePokerJoin(data) {
     try {
       const gameId = this.extractGameIdFromData(data);
@@ -143,8 +142,6 @@ export class ListenerMessageButtonClicked {
       console.log('❌ ERROR handlePokerDecline:', error);
     }
   }
-
-  // Xử lý button start poker (nếu cần)
 
   // Button: Call
   async handlePokerCall(data) {
@@ -228,13 +225,11 @@ export class ListenerMessageButtonClicked {
   // Button: Raise
   async handlePokerRaise(data) {
     try {
-      // Extract clanId và channelId từ button_id nếu data.clan_id undefined
       let clanId = data.clan_id;
       let channelId = data.channel_id;
 
       if (!clanId || !channelId) {
         const parts = data.button_id.split('_');
-        // Format: poker_raise_${gameId}_${clanId}_${channelId}
         if (parts.length >= 5) {
           clanId = parts[parts.length - 2];
           channelId = parts[parts.length - 1];
@@ -270,13 +265,11 @@ export class ListenerMessageButtonClicked {
   // Button: All-in
   async handlePokerAllIn(data) {
     try {
-      // Extract clanId và channelId từ button_id nếu data.clan_id undefined
       let clanId = data.clan_id;
       let channelId = data.channel_id;
 
       if (!clanId || !channelId) {
         const parts = data.button_id.split('_');
-        // Format: poker_allin_${gameId}_${clanId}_${channelId}
         if (parts.length >= 5) {
           clanId = parts[parts.length - 2];
           channelId = parts[parts.length - 1];
@@ -294,7 +287,7 @@ export class ListenerMessageButtonClicked {
         return;
       }
 
-      const result = await this.pokerService.makeAllIn(
+      await this.pokerService.makeAllIn(
         clanId,
         channelId,
         gameId,

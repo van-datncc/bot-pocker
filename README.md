@@ -57,13 +57,10 @@ PORT=3000
 
 ### 4. Setup Database
 
-```bash
+````bash
 # Tạo database PostgreSQL
 createdb mezon_bot
 
-# Chạy migrations (nếu có)
-npm run migration:run
-```
 
 ### 5. Chạy ứng dụng
 
@@ -74,7 +71,7 @@ npm run dev
 # Production mode
 npm run build
 npm run start:prod
-```
+````
 
 ## 🎮 Cách sử dụng
 
@@ -82,27 +79,13 @@ npm run start:prod
 
 #### Lệnh chính
 
-- `!poker start @user1 @user2 @user3 ...` - Bắt đầu ván poker
+- `*poker [token] @user1 @user2 @user3 ...` - Bắt đầu ván poker
   - Tự động thêm người gọi lệnh vào danh sách
-  - Tối thiểu 2 người, tối đa 10 người
-  - Nếu không mention ai: tạo ván 1v1 với Dealer
-
-#### Lệnh phụ
-
-- `!poker board` - Xem board hiện tại và pot
-- `!poker status` - Xem trạng thái game, lượt chơi, chip
-- `!poker bet <amount>` - Bet số tiền
-- `!poker raise <toTotal>` - Raise lên tổng số tiền
-- `!poker call` - Call bet hiện tại
-- `!poker check` - Check (không bet)
-- `!poker fold` - Fold (bỏ bài)
-- `!poker allin` - All-in (cược hết)
-- `!poker showdown` - Ép showdown ngay
-- `!poker end` - Kết thúc game (chỉ người tạo)
+  - Tối thiểu 2 người, tối đa 8 người
 
 ### Cách chơi
 
-1. **Bắt đầu**: `!poker start @user1 @user2`
+1. **Bắt đầu**: `*poker [token] @user1 @user2`
 2. **Bot sẽ**:
 
    - Tạo game với danh sách người chơi
@@ -116,7 +99,7 @@ npm run start:prod
    - **Flop**: Lật 3 lá community
    - **Turn**: Lật thêm 1 lá
    - **River**: Lật lá cuối
-   - **Showdown**: So sánh bài với Dealer
+   - **Showdown**: So sánh bài
 
 ## 🏗️ Kiến trúc
 
@@ -386,7 +369,6 @@ createGame(clanId: string, channelId: string, creatorId: string, mentionedUsers:
 joinGame(gameId: string, userId: string, channelId: string, clanId: string): Promise<GameResult>
 
 // Thực hiện hành động
-makeBet(gameId: string, userId: string, amount: number, channelId: string, clanId: string): Promise<GameResult>
 makeCall(gameId: string, userId: string, channelId: string, clanId: string): Promise<GameResult>
 makeRaise(gameId: string, userId: string, toTotal: number, channelId: string, clanId: string): Promise<GameResult>
 makeCheck(gameId: string, userId: string, channelId: string, clanId: string): Promise<GameResult>
@@ -412,4 +394,4 @@ Nếu gặp vấn đề, vui lòng tạo issue trên GitHub hoặc liên hệ te
 
 ---
 
-**Made with ❤️ by Mezon Team**
+**Made with ❤️ by  Teamm**
