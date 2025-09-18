@@ -25,7 +25,7 @@ export class PokerCommand extends CommandMessage {
 
   async execute(args: string[], message: ChannelMessage): Promise<void> {
     if (!args || args.length === 0) {
-      await this.replyMessage(message, '❌ Sử dụng: `!poker <command> [args]`');
+      await this.replyMessage(message, '❌ Sử dụng: `*poker <command> [args]`');
       return;
     }
 
@@ -43,7 +43,7 @@ export class PokerCommand extends CommandMessage {
         default:
           await this.replyMessage(
             message,
-            '❌ Lệnh không hợp lệ. Sử dụng: `!poker [betAmount]`\n\n📖 **Hướng dẫn:**\n- `!poker start` - Tạo game giữa người chơi (mặc định)\n- `!poker start 2000` - Tạo game với mức cược 2000',
+            '❌ Lệnh không hợp lệ. Sử dụng: `*poker [betAmount]`\n📖 **Hướng dẫn:**\n- `*poker start` - Tạo game giữa người chơi (mặc định)\n- `*poker start 2000` - Tạo game với mức cược 2000',
           );
       }
     } catch (error) {
@@ -118,7 +118,6 @@ export class PokerCommand extends CommandMessage {
       (user: { idUser: string; name: string }) => user.idUser,
     );
 
-    console.log('realPlayers', realPlayers);
     const insufficientFundsCheck = await this.pokerService.checkPlayersFunds(
       realPlayers,
       betAmount,
@@ -134,7 +133,6 @@ export class PokerCommand extends CommandMessage {
         (user: any) => user.idUser,
       ) as { idUser: string; name: string }[];
 
-      console.log('allPlayers', allPlayers);
       const inviteResult = await this.pokerService.createInvite(
         creatorId,
         clanId,
@@ -189,7 +187,7 @@ export class PokerCommand extends CommandMessage {
 ${playerMentions} được mời chơi Texas Hold'em giữa các người chơi!
 
 📊 **Chi tiết:**
-- 👥 Người chơi: ${realPlayers.length}/10
+- 👥 Người chơi: ${realPlayers.length}/8
 - 💰 Số tiền cược: ${betAmount} token
 ⏰ **Chọn trong 30 giây, game sẽ tự động bắt đầu!**`;
 
@@ -199,7 +197,6 @@ ${playerMentions} được mời chơi Texas Hold'em giữa các người chơi!
           mk: [{ type: EMarkdownType.PRE, s: 0, e: inviteMessage.length }], // Hiển thị buttons cho tất cả trường hợp
         });
 
-        // Lưu message ID để có thể update sau này
         if (replyMessage) {
           await this.pokerService.setInviteMessageId(
             inviteResult.gameId,
