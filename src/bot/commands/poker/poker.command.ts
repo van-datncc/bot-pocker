@@ -32,9 +32,6 @@ export class PokerCommand extends CommandMessage {
     const command = args[0];
     const commandArgs = args.slice(1);
 
-    console.log('command', command);
-    console.log('commandArgs', commandArgs);
-
     try {
       switch (true) {
         case Number(command) > 0:
@@ -96,8 +93,6 @@ export class PokerCommand extends CommandMessage {
       { idUser: creatorId, name: message.username },
       ...mentionUsers,
     ]);
-
-    console.log('allPlayerIds', allPlayerIds);
 
     // Check minimum players
     if (allPlayerIds.size < 2) {
@@ -183,9 +178,7 @@ export class PokerCommand extends CommandMessage {
       const messageChannel = await this.getChannelMessage(message);
       if (messageChannel) {
         const inviteMessage = `🎴 **Poker Invite** 
-
 ${playerMentions} được mời chơi Texas Hold'em giữa các người chơi!
-
 📊 **Chi tiết:**
 - 👥 Người chơi: ${realPlayers.length}/8
 - 💰 Số tiền cược: ${betAmount} token
@@ -227,7 +220,7 @@ ${playerMentions} được mời chơi Texas Hold'em giữa các người chơi!
         });
       }
     } catch (error) {
-      console.error('Error sending message:', error);
+      // Error handling
     }
   }
 }

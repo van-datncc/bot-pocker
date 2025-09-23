@@ -39,8 +39,6 @@ export class ListenerTokenSend extends BaseQueueProcessor<TokenSentEvent> {
     const amount = Number(tokenEvent.amount) || 0;
     const botId = process.env.BOT_ID;
 
-    console.log('tokenEvent', tokenEvent);
-
     if (!botId) {
       throw new Error('BOT_ID is not defined');
     }

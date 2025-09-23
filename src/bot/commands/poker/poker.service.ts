@@ -107,6 +107,13 @@ export class PokerService {
   private turnMessageIds: Map<string, string> = new Map(); // Lưu message ID của turn action
   private insufficientFundsTimeouts: Map<string, NodeJS.Timeout> = new Map(); // Timeout cho người chơi không đủ tiền
   private insufficientFundsMessageIds: Map<string, string> = new Map(); // Lưu message ID của insufficient funds messages
+  private continueGameTimeouts: Map<string, NodeJS.Timeout> = new Map(); // Timeout cho continue game invitation
+  private continueGameMessageIds: Map<string, string> = new Map(); // Lưu message ID của continue game invitation
+  private continueGamePlayers: Map<string, Set<string>> = new Map(); // Lưu danh sách người chơi đã accept continue game
+  private continueGameInfo: Map<string, any> = new Map(); // Lưu thông tin game để continue
+  private newGameCreatedMessageIds: Map<string, string> = new Map(); // Lưu message ID thông báo "Game mới đã được tạo!"
+  private newGameStartedMessageIds: Map<string, string> = new Map(); // Lưu message ID thông báo "Game mới đã bắt đầu!"
+  private continueGamePaid: Map<string, Set<string>> = new Map(); // Lưu danh sách user đã bị trừ tiền khi bấm tham gia
 
   private readonly SUITS = ['♠️', '♥️', '♦️', '♣️'];
   private readonly RANKS = [
@@ -127,7 +134,483 @@ export class PokerService {
   private readonly DEAL_DELAY = 100; // 30 seconds
   private readonly INVITE_TIMEOUT = 30000; // 30 giây cho mỗi người chơi
   private readonly TURN_TIMEOUT = 30000; // 30 giây cho mỗi lượt
-  private readonly REVEAL_DELAY_MS = 2000; // 2s trước khi mở mỗi street
+  private readonly REVEAL_DELAY_MS = 500; // 0.5s trước khi mở mỗi street (tối ưu performance)
+  private readonly ENABLE_REVEAL_DELAY = false; // Tắt delay để tối ưu performance tối đa
+
+  // Method để bật/tắt delay (có thể gọi từ config hoặc admin command)
+  public setRevealDelay(enabled: boolean): void {
+    (this as any).ENABLE_REVEAL_DELAY = enabled;
+  }
+
+  // Xóa thông tin continue game
+  private cleanupContinueGameData(gameKey: string): void {
+    // Xóa timeout
+    const timeout = this.continueGameTimeouts.get(gameKey);
+    if (timeout) {
+      clearTimeout(timeout);
+      this.continueGameTimeouts.delete(gameKey);
+    }
+
+    // Xóa message ID
+    this.continueGameMessageIds.delete(gameKey);
+
+    // Xóa danh sách người chơi
+    this.continueGamePlayers.delete(gameKey);
+
+    // Xóa thông tin game
+    this.continueGameInfo.delete(gameKey);
+  }
+
+  // Hiển thị button để mời cả channel tiếp tục chơi ván mới
+  private async sendContinueGameButtons(game: Game): Promise<void> {
+    const gameKey = this.createGameKey(game.clanId, game.channelId, game.id);
+
+    this.continueGamePlayers.set(gameKey, new Set());
+    this.continueGamePaid.set(gameKey, new Set());
+
+    // Lưu thông tin game để sử dụng sau này (không cố định danh sách người chơi)
+    const gameInfo = {
+      clanId: game.clanId,
+      channelId: game.channelId,
+      gameId: game.id,
+      // players giữ lại chỉ để tham chiếu, nhưng lời mời áp dụng cho cả channel
+      players: game.players.filter((p) => !p.hasFolded),
+      betAmount: game.betAmount,
+    };
+
+    // Lưu vào một Map để sử dụng sau này
+    if (!this.continueGameInfo) {
+      this.continueGameInfo = new Map();
+    }
+    this.continueGameInfo.set(gameKey, gameInfo);
+
+    const buttons = [
+      {
+        id: `poker_continue_${game.id}_${game.clanId}_${game.channelId}`,
+        type: EMessageComponentType.BUTTON as any,
+        component: {
+          label: '🔄 Tiếp tục chơi',
+          style: EButtonMessageStyle.SUCCESS as any,
+        },
+      },
+      {
+        id: `poker_decline_${game.id}_${game.clanId}_${game.channelId}`,
+        type: EMessageComponentType.BUTTON as any,
+        component: {
+          label: '❌ Từ chối',
+          style: EButtonMessageStyle.DANGER as any,
+        },
+      },
+    ];
+
+    const components = [
+      {
+        components: buttons,
+      },
+    ];
+
+    const messageContent =
+      `🎉 **Ván poker đã kết thúc!**\n` +
+      `🎰 **Mời mọi người trong kênh tiếp tục ván mới!**\n` +
+      `💰 **Mức cược gợi ý:** ${game.betAmount.toLocaleString()} token\n` +
+      `Nhấn "Tiếp tục chơi" để tham gia ván mới.\n` +
+      `⏰ **15 giây** để đăng ký! (Tối thiểu 2, tối đa 8 người)`;
+
+    const messageId = await this.sendChannelMessage(
+      game.clanId,
+      game.channelId,
+      messageContent,
+      components,
+    );
+
+    if (messageId) {
+      this.continueGameMessageIds.set(gameKey, messageId);
+
+      // Thiết lập timeout 15 giây
+      const timeout = setTimeout(async () => {
+        await this.handleContinueGameTimeout(gameKey, game);
+      }, 15000);
+
+      this.continueGameTimeouts.set(gameKey, timeout);
+    } else {
+      console.error('❌ Failed to send continue game message');
+    }
+  }
+
+  // Xử lý timeout cho continue game invitation
+  private async handleContinueGameTimeout(
+    gameKey: string,
+    game: Game,
+  ): Promise<void> {
+    try {
+      // Kiểm tra xem có người chơi nào đã chấp nhận không
+      const acceptedPlayers = this.continueGamePlayers.get(gameKey);
+      const gameInfo = this.continueGameInfo.get(gameKey);
+
+      if (acceptedPlayers && gameInfo && acceptedPlayers.size >= 2) {
+        // Gom danh sách người chơi đã chấp nhận: lấy từ acceptedPlayers (ưu tiên từ DB nếu có)
+        const acceptedIds = Array.from(acceptedPlayers);
+
+        // Resolve tên cho từng id (ưu tiên gameInfo, DB, Mezon)
+        let acceptedPlayerObjects = [] as {
+          id: string;
+          name: string;
+          seat: number;
+        }[];
+        for (let i = 0; i < acceptedIds.length; i++) {
+          const id = acceptedIds[i] as string;
+          const name = await this.resolvePlayerName(game.clanId, id, gameInfo);
+          acceptedPlayerObjects.push({ id, name, seat: i });
+        }
+
+        // Giới hạn tối đa 8 người
+        if (acceptedPlayerObjects.length > 8) {
+          acceptedPlayerObjects = acceptedPlayerObjects.slice(0, 8);
+        }
+
+        await this.startNewGameFromContinue(
+          game.clanId,
+          game.channelId,
+          game.id,
+          acceptedPlayerObjects,
+          gameInfo,
+        );
+
+        // Xóa message invitation
+        const messageId = this.continueGameMessageIds.get(gameKey);
+        if (messageId) {
+          await this.deleteChannelMessage(
+            game.clanId,
+            game.channelId,
+            messageId,
+          );
+        }
+
+        // Xóa tất cả thông tin continue game
+        this.cleanupContinueGameData(gameKey);
+      } else {
+        // Không đủ người chơi, kết thúc
+        const messageId = this.continueGameMessageIds.get(gameKey);
+        if (messageId) {
+          await this.deleteChannelMessage(
+            game.clanId,
+            game.channelId,
+            messageId,
+          );
+        }
+
+        // Hoàn tiền cho những người đã bị trừ nếu không đủ người
+        try {
+          const paidSet = this.continueGamePaid.get(gameKey);
+          if (paidSet && gameInfo) {
+            for (const userId of paidSet) {
+              await this.addMoneyToUser(userId, gameInfo.betAmount);
+            }
+          }
+        } catch (e) {}
+
+        // Xóa tất cả thông tin continue game
+        this.cleanupContinueGameData(gameKey);
+
+        // Hiển thị thông báo timeout
+        await this.sendChannelMessage(
+          game.clanId,
+          game.channelId,
+          '⏰ **Hết thời gian!** Không đủ người chơi để tạo game mới.',
+        );
+      }
+    } catch (error) {
+      console.error('Error handling continue game timeout:', error);
+    }
+  }
+
+  // Xử lý khi người chơi chọn tiếp tục chơi
+  async continueGame(
+    clanId: string,
+    channelId: string,
+    gameId: string,
+    playerId: string,
+  ): Promise<void> {
+    try {
+      const gameKey = this.createGameKey(clanId, channelId, gameId);
+
+      // Kiểm tra xem invitation còn hiệu lực không
+      if (!this.continueGamePlayers.has(gameKey)) {
+        await this.sendChannelMessage(
+          clanId,
+          channelId,
+          '❌ Lời mời chơi lại đã hết hạn.',
+        );
+        return;
+      }
+
+      // Lấy thông tin game đã lưu
+      const gameInfo = this.continueGameInfo.get(gameKey);
+      if (!gameInfo) {
+        await this.sendChannelMessage(
+          clanId,
+          channelId,
+          '❌ Không tìm thấy thông tin game để tiếp tục.',
+        );
+        return;
+      }
+
+      // Thêm người chơi vào danh sách accept (cho phép bất kỳ user trong channel)
+      const acceptedPlayers = this.continueGamePlayers.get(gameKey);
+      acceptedPlayers?.add(playerId);
+
+      // Trừ tiền ngay khi người dùng bấm tham gia nếu chưa trừ
+      try {
+        const paidSet = this.continueGamePaid.get(gameKey);
+        if (paidSet && !paidSet.has(playerId)) {
+          const deductResult = await this.deductPlayersFunds(
+            [playerId],
+            gameInfo.betAmount,
+          );
+          if (deductResult.success) {
+            paidSet.add(playerId);
+          } else {
+            // Nếu trừ tiền thất bại, hủy tham gia
+            acceptedPlayers?.delete(playerId);
+            await this.sendPrivateMessage(
+              playerId,
+              `❌ Không thể trừ tiền tham gia ván mới: ${deductResult.message}`,
+              clanId,
+              channelId,
+            );
+            return;
+          }
+        }
+      } catch (e) {
+        // Nếu lỗi khi trừ tiền, hủy tham gia
+        acceptedPlayers?.delete(playerId);
+        await this.sendPrivateMessage(
+          playerId,
+          '❌ Có lỗi khi trừ tiền tham gia ván mới.',
+          clanId,
+          channelId,
+        );
+        return;
+      }
+
+      const acceptedCount = acceptedPlayers?.size || 0;
+
+      // Lấy tên hiển thị ưu tiên từ gameInfo, DB hoặc Mezon
+      const playerName = await this.resolvePlayerName(
+        clanId,
+        playerId,
+        gameInfo,
+      );
+
+      // Thông báo số người đã đăng ký
+      await this.sendPrivateMessage(
+        playerId,
+        `✅ **${playerName}** đã đăng ký chơi ván mới! (hiện có ${acceptedCount} người)`,
+        clanId,
+        channelId,
+      );
+
+      // Không autostart ngay; đợi timeout để gom nhóm, giữ nguyên hành vi
+    } catch (error) {
+      console.error('Error continuing game:', error);
+      await this.sendChannelMessage(
+        clanId,
+        channelId,
+        `❌ Lỗi khi xử lý yêu cầu: ${error.message}`,
+      );
+    }
+  }
+
+  // Xử lý khi người chơi từ chối tiếp tục
+  async declineGame(
+    clanId: string,
+    channelId: string,
+    gameId: string,
+    playerId: string,
+  ): Promise<void> {
+    try {
+      const gameKey = this.createGameKey(clanId, channelId, gameId);
+
+      // Kiểm tra xem invitation còn hiệu lực không
+      if (!this.continueGamePlayers.has(gameKey)) {
+        await this.sendChannelMessage(
+          clanId,
+          channelId,
+          '❌ Lời mời chơi lại đã hết hạn.',
+        );
+        return;
+      }
+
+      // Lấy thông tin game và tên người chơi (không hiển thị id)
+      const gameInfo = this.continueGameInfo.get(gameKey);
+      const playerName = await this.resolvePlayerName(
+        clanId,
+        playerId,
+        gameInfo,
+      );
+
+      // Xóa người chơi khỏi danh sách accept (nếu có)
+      const acceptedPlayers = this.continueGamePlayers.get(gameKey);
+      acceptedPlayers?.delete(playerId);
+
+      await this.sendChannelMessage(
+        clanId,
+        channelId,
+        `👋 **${playerName}** đã từ chối.`,
+      );
+    } catch (error) {
+      console.error('Error declining game:', error);
+    }
+  }
+
+  // Bắt đầu game mới từ continue game
+  private async startNewGameFromContinue(
+    clanId: string,
+    channelId: string,
+    gameId: string,
+    players: any[],
+    gameInfo: any,
+  ): Promise<void> {
+    try {
+      const gameKey = this.createGameKey(clanId, channelId, gameId);
+
+      // Xóa message invitation
+      const messageId = this.continueGameMessageIds.get(gameKey);
+      if (messageId) {
+        await this.deleteChannelMessage(clanId, channelId, messageId);
+      }
+
+      // Xóa tất cả thông tin continue game
+      this.cleanupContinueGameData(gameKey);
+
+      // Validate số lượng người chơi và chuẩn hóa danh sách (id, name)
+      const uniqueById = new Map<string, any>();
+      for (const p of players) {
+        if (p?.id) {
+          uniqueById.set(p.id, p);
+        }
+      }
+
+      const normalizedPlayers = Array.from(uniqueById.values()).slice(0, 8);
+
+      if (normalizedPlayers.length < 2) {
+        await this.sendChannelMessage(
+          clanId,
+          channelId,
+          '❌ Không đủ người chơi để bắt đầu ván mới (cần ít nhất 2).',
+        );
+        return;
+      }
+
+      // Tạo game mới (KHÔNG trừ tiền lại nếu đã trừ khi bấm tham gia)
+      const newGameId = `poker_${Date.now()}_${Math.random()
+        .toString(36)
+        .substr(2, 9)}`;
+      await this.createNewGame(
+        clanId,
+        channelId,
+        newGameId,
+        gameInfo.betAmount || 1000,
+        normalizedPlayers,
+      );
+
+      // const createdMsgId = await this.sendChannelMessage(
+      //   clanId,
+      //   channelId,
+      //   `🎰 **Game mới đã được tạo!** Game ID: ${newGameId}\n` +
+      //     `🎮 Người chơi: ${normalizedPlayers
+      //       .map((p: any) => p.name)
+      //       .join(', ')}\n` +
+      //     `💸 Mức cược: ${(gameInfo.betAmount || 1000).toLocaleString()} token`,
+      // );
+      // if (createdMsgId) {
+      //   const newGameKey = this.createGameKey(clanId, channelId, newGameId);
+      //   this.newGameCreatedMessageIds.set(newGameKey, createdMsgId);
+      // }
+    } catch (error) {
+      console.error('Error starting new game from continue:', error);
+      await this.sendChannelMessage(
+        clanId,
+        channelId,
+        `❌ Lỗi khi tạo game mới: ${error.message}`,
+      );
+    }
+  }
+
+  // Tạo game mới với danh sách người chơi
+  private async createNewGame(
+    clanId: string,
+    channelId: string,
+    gameId: string,
+    betAmount: number,
+    players: any[],
+  ): Promise<void> {
+    try {
+      // Tạo game mới
+      const newGame: Game = {
+        id: gameId,
+        clanId,
+        channelId,
+        createdAt: new Date(),
+        players: players.map((p: any, index: number) => ({
+          id: p.id,
+          name: p.name,
+          chips: betAmount, // Mỗi người góp trước betAmount, đồng bộ với pot ban đầu
+          seat: index,
+          hole: [],
+          hasFolded: false,
+          currentBet: 0,
+          isAllIn: false,
+        })),
+        deck: this.createDeck(),
+        burned: [],
+        board: [],
+        pot: players.length * betAmount, // Pot khởi tạo = tổng tiền cược của tất cả người chơi
+        currentBet: 0,
+        round: 'waiting',
+        dealerButton: 0,
+        currentPlayerIndex: 0,
+        isActive: true,
+        hasRaiseInRound: false,
+        betAmount,
+        lastAggressorIndex: null,
+        toActIds: [],
+        actionHistory: [],
+      };
+
+      // Shuffle deck
+      this.shuffleDeck(newGame.deck);
+
+      // Lưu game vào database
+      const pokerGame = new PokerGame();
+      pokerGame.clanId = clanId;
+      pokerGame.channelId = channelId;
+      pokerGame.creatorId = players[0].id;
+      pokerGame.isActive = true;
+      pokerGame.gameState = newGame as any;
+
+      // Trừ tiền từ database của tất cả người chơi trước khi bắt đầu ván mới
+      const playerIds = players.map((p: any) => p.id);
+      const deductResult = await this.deductPlayersFunds(playerIds, betAmount);
+      if (!deductResult.success) {
+        throw new Error(
+          deductResult.message || 'Failed to deduct player funds',
+        );
+      }
+
+      await this.pokerGameRepository.save(pokerGame);
+
+      // Thêm game vào activeGames
+      const gameKey = this.createGameKey(clanId, channelId, gameId);
+      this.activeGames.set(gameKey, newGame);
+
+      // Bắt đầu game mới
+      await this.dealCardsAndStartGame(gameKey);
+    } catch (error) {
+      console.error('Error creating new game:', error);
+      throw error;
+    }
+  }
 
   // Helper method để tạo gameKey với gameId
   private createGameKey(
@@ -217,6 +700,36 @@ export class PokerService {
     private mezonClientService: MezonClientService,
   ) {
     this.client = this.mezonClientService.getClient();
+  }
+
+  // Resolve a player's display name from cached game info, DB, or Mezon
+  private async resolvePlayerName(
+    clanId: string,
+    playerId: string,
+    gameInfo?: any,
+  ): Promise<string> {
+    try {
+      if (gameInfo?.players) {
+        const found = (gameInfo.players as any[]).find(
+          (p) => p.id === playerId,
+        );
+        if (found?.name) return found.name;
+      }
+
+      const dbUser = await this.userRepository.findOne({
+        where: { user_id: playerId },
+      });
+      if (dbUser?.username) return dbUser.username;
+
+      const client = this.mezonClientService.getClient();
+      const clan = client.clans.get(clanId);
+      const mezonUser = await clan?.users.fetch(playerId as any);
+      const displayName =
+        (mezonUser as any)?.display_name || (mezonUser as any)?.username;
+      if (displayName) return displayName;
+    } catch (_) {}
+
+    return playerId;
   }
 
   public getGameInvite(gameId: string): PokerInvite | null {
@@ -553,8 +1066,6 @@ export class PokerService {
     messageId?: string | undefined,
   ): Promise<GameResult> {
     const invite = this.gameInvites.get(inviteKey);
-    console.log('invite', invite);
-    console.log('inviteKey', inviteKey);
     if (!invite) {
       return {
         success: false,
@@ -992,6 +1503,14 @@ export class PokerService {
       return { success: false, message: 'Không có game nào đang diễn ra' };
     }
 
+    // Xoá thông báo "Game mới đã bắt đầu!" nếu còn
+    const gameKeyForStartMsg = this.createGameKey(clanId, channelId, gameId);
+    const startedMsg = this.newGameStartedMessageIds.get(gameKeyForStartMsg);
+    if (startedMsg) {
+      await this.deleteChannelMessage(clanId, channelId, startedMsg);
+      this.newGameStartedMessageIds.delete(gameKeyForStartMsg);
+    }
+
     const currentPlayer = game.players[game.currentPlayerIndex];
     if (currentPlayer.id !== playerId) {
       return { success: false, message: 'Không phải lượt của bạn' };
@@ -1095,20 +1614,7 @@ export class PokerService {
 
     await this.saveGameToDatabase(game);
 
-    // Debug: Log toActIds before and after removeFromToAct
-    console.log('Debug makeCall - Before removeFromToAct:', {
-      playerId,
-      toActIds: game.toActIds,
-      currentBet: game.currentBet,
-      playerCurrentBet: currentPlayer.currentBet,
-    });
-
     this.removeFromToAct(game, playerId);
-
-    console.log('Debug makeCall - After removeFromToAct:', {
-      toActIds: game.toActIds,
-      toActIdsLength: game.toActIds.length,
-    });
 
     const gameKey = this.createGameKey(game.clanId, game.channelId, game.id);
     const turnMessageId = this.turnMessageIds.get(gameKey);
@@ -1168,6 +1674,14 @@ export class PokerService {
       return { success: false, message: 'Không có game nào đang diễn ra' };
     }
 
+    // Xoá thông báo "Game mới đã bắt đầu!" nếu còn
+    const gameKeyForStartMsg = this.createGameKey(clanId, channelId, gameId);
+    const startedMsg = this.newGameStartedMessageIds.get(gameKeyForStartMsg);
+    if (startedMsg) {
+      await this.deleteChannelMessage(clanId, channelId, startedMsg);
+      this.newGameStartedMessageIds.delete(gameKeyForStartMsg);
+    }
+
     const currentPlayer = game.players[game.currentPlayerIndex];
     if (currentPlayer.id !== playerId) {
       return { success: false, message: 'Không phải lượt của bạn' };
@@ -1219,6 +1733,14 @@ export class PokerService {
     const game = await this.getActiveGame(clanId, channelId, gameId);
     if (!game) {
       return { success: false, message: 'Không có game nào đang diễn ra' };
+    }
+
+    // Xoá thông báo "Game mới đã bắt đầu!" nếu còn
+    const gameKeyForStartMsg = this.createGameKey(clanId, channelId, gameId);
+    const startedMsg = this.newGameStartedMessageIds.get(gameKeyForStartMsg);
+    if (startedMsg) {
+      await this.deleteChannelMessage(clanId, channelId, startedMsg);
+      this.newGameStartedMessageIds.delete(gameKeyForStartMsg);
     }
 
     const currentPlayer = game.players[game.currentPlayerIndex];
@@ -1282,6 +1804,14 @@ export class PokerService {
     const game = await this.getActiveGame(clanId, channelId, gameId);
     if (!game) {
       return { success: false, message: 'Không có game nào đang diễn ra' };
+    }
+
+    // Xoá thông báo "Game mới đã bắt đầu!" nếu còn
+    const gameKeyForStartMsg = this.createGameKey(clanId, channelId, gameId);
+    const startedMsg = this.newGameStartedMessageIds.get(gameKeyForStartMsg);
+    if (startedMsg) {
+      await this.deleteChannelMessage(clanId, channelId, startedMsg);
+      this.newGameStartedMessageIds.delete(gameKeyForStartMsg);
     }
 
     const currentPlayer = game.players[game.currentPlayerIndex];
@@ -1424,6 +1954,265 @@ export class PokerService {
     };
   }
 
+  // Raise theo multiplier (1x, 2x, pot)
+  private async makeRaiseGeneric(
+    game: Game,
+    playerId: string,
+    raiseAmount: number,
+  ): Promise<{ success: boolean; message: string }> {
+    const currentPlayer = game.players[game.currentPlayerIndex];
+    if (currentPlayer.id !== playerId) {
+      return { success: false, message: 'Không phải lượt của bạn' };
+    }
+
+    if (currentPlayer.hasFolded) {
+      return { success: false, message: 'Bạn đã fold' };
+    }
+
+    const newTotalBet = game.currentBet + raiseAmount;
+    const amountToAdd = newTotalBet - currentPlayer.currentBet;
+    if (amountToAdd <= 0) {
+      return {
+        success: false,
+        message: 'Không thể raise, số tiền không hợp lệ',
+      };
+    }
+
+    const user = await this.userRepository.findOne({
+      where: { user_id: playerId },
+    });
+    const userAmount = user?.amount || 0;
+    if (userAmount < amountToAdd) {
+      return { success: false, message: 'Không đủ tiền để raise' };
+    }
+
+    if (user) {
+      user.amount -= amountToAdd;
+      await this.userRepository.save(user);
+    }
+
+    currentPlayer.chips -= amountToAdd;
+    currentPlayer.currentBet = newTotalBet;
+    game.pot += amountToAdd;
+    game.currentBet = newTotalBet;
+    game.hasRaiseInRound = true;
+    game.lastAggressorIndex = game.currentPlayerIndex;
+    this.setToActAfterRaise(game, playerId);
+    await this.saveGameToDatabase(game);
+
+    return { success: true, message: 'Raised' };
+  }
+
+  async makeRaiseByMultiplier(
+    clanId: string,
+    channelId: string,
+    gameId: string,
+    messageId: string,
+    playerId: string,
+    multiplier: number,
+  ): Promise<GameResult> {
+    const game = await this.getActiveGame(clanId, channelId, gameId);
+    if (!game) {
+      return { success: false, message: 'Không có game nào đang diễn ra' };
+    }
+
+    // Xoá thông báo "Game mới đã bắt đầu!" nếu còn
+    const gameKeyForStartMsg = this.createGameKey(clanId, channelId, gameId);
+    const startedMsg = this.newGameStartedMessageIds.get(gameKeyForStartMsg);
+    if (startedMsg) {
+      await this.deleteChannelMessage(clanId, channelId, startedMsg);
+      this.newGameStartedMessageIds.delete(gameKeyForStartMsg);
+    }
+
+    const currentPlayer = game.players[game.currentPlayerIndex];
+    if (currentPlayer.id !== playerId) {
+      return { success: false, message: 'Không phải lượt của bạn' };
+    }
+
+    if (messageId) {
+      await this.deleteChannelMessage(clanId, channelId, messageId);
+    }
+
+    if (currentPlayer.hasFolded) {
+      return { success: false, message: 'Bạn đã fold' };
+    }
+
+    const raiseAmount = Math.max(0, game.betAmount * multiplier);
+    const newTotalBet = game.currentBet + raiseAmount;
+    const amountToAdd = newTotalBet - currentPlayer.currentBet;
+    if (amountToAdd <= 0) {
+      return {
+        success: false,
+        message: 'Không thể raise, số tiền không hợp lệ',
+      };
+    }
+
+    // Kiểm tra tiền từ database
+    const user = await this.userRepository.findOne({
+      where: { user_id: playerId },
+    });
+    const userAmount = user?.amount || 0;
+    if (userAmount < amountToAdd) {
+      return {
+        success: false,
+        message: `Không đủ tiền để raise! Cần: ${amountToAdd.toLocaleString()} 💸, Có: ${userAmount.toLocaleString()} 💸`,
+      };
+    }
+
+    // Trừ tiền từ database
+    if (user) {
+      user.amount -= amountToAdd;
+      await this.userRepository.save(user);
+    }
+
+    // Cập nhật game state
+    currentPlayer.chips -= amountToAdd;
+    currentPlayer.currentBet = newTotalBet;
+    game.pot += amountToAdd;
+    game.currentBet = newTotalBet;
+    game.hasRaiseInRound = true;
+    game.lastAggressorIndex = game.currentPlayerIndex;
+    this.setToActAfterRaise(game, playerId);
+    await this.saveGameToDatabase(game);
+
+    // Xóa turn message khi người chơi đã hành động
+    const gameKey = this.createGameKey(game.clanId, game.channelId, game.id);
+    const turnMessageId = this.turnMessageIds.get(gameKey);
+    if (turnMessageId) {
+      await this.deleteChannelMessage(
+        game.clanId,
+        game.channelId,
+        turnMessageId,
+      );
+      this.turnMessageIds.delete(gameKey);
+    }
+
+    // Xóa insufficient funds timeout nếu có
+    const timeoutKey = `insufficient_${gameKey}_${playerId}`;
+    const insufficientTimeout = this.insufficientFundsTimeouts.get(timeoutKey);
+    if (insufficientTimeout) {
+      clearTimeout(insufficientTimeout);
+      this.insufficientFundsTimeouts.delete(timeoutKey);
+    }
+    await this.clearInsufficientFundsMessage(game, playerId);
+
+    // Lịch sử hành động
+    this.addActionToHistory(game, playerId, 'raise', raiseAmount, newTotalBet);
+
+    await this.moveToNextPlayer(game);
+
+    return {
+      success: true,
+      message: `Raise +${raiseAmount.toLocaleString()} 💸 (Total: ${newTotalBet.toLocaleString()} 💸)`,
+      game,
+    };
+  }
+
+  async makeRaiseByPot(
+    clanId: string,
+    channelId: string,
+    gameId: string,
+    messageId: string,
+    playerId: string,
+  ): Promise<GameResult> {
+    const game = await this.getActiveGame(clanId, channelId, gameId);
+    if (!game) {
+      return { success: false, message: 'Không có game nào đang diễn ra' };
+    }
+
+    // Xoá thông báo "Game mới đã bắt đầu!" nếu còn
+    const gameKeyForStartMsg = this.createGameKey(clanId, channelId, gameId);
+    const startedMsg = this.newGameStartedMessageIds.get(gameKeyForStartMsg);
+    if (startedMsg) {
+      await this.deleteChannelMessage(clanId, channelId, startedMsg);
+      this.newGameStartedMessageIds.delete(gameKeyForStartMsg);
+    }
+
+    const currentPlayer = game.players[game.currentPlayerIndex];
+    if (currentPlayer.id !== playerId) {
+      return { success: false, message: 'Không phải lượt của bạn' };
+    }
+
+    if (messageId) {
+      await this.deleteChannelMessage(clanId, channelId, messageId);
+    }
+
+    if (currentPlayer.hasFolded) {
+      return { success: false, message: 'Bạn đã fold' };
+    }
+
+    // Pot-sized raise: dùng game.pot (tối thiểu betAmount)
+    const raiseAmount = Math.max(game.betAmount, game.pot);
+    const newTotalBet = game.currentBet + raiseAmount;
+    const amountToAdd = newTotalBet - currentPlayer.currentBet;
+    if (amountToAdd <= 0) {
+      return {
+        success: false,
+        message: 'Không thể raise, số tiền không hợp lệ',
+      };
+    }
+
+    // Kiểm tra tiền từ database
+    const user = await this.userRepository.findOne({
+      where: { user_id: playerId },
+    });
+    const userAmount = user?.amount || 0;
+    if (userAmount < amountToAdd) {
+      return {
+        success: false,
+        message: `Không đủ tiền để raise! Cần: ${amountToAdd.toLocaleString()} 💸, Có: ${userAmount.toLocaleString()} 💸`,
+      };
+    }
+
+    // Trừ tiền từ database
+    if (user) {
+      user.amount -= amountToAdd;
+      await this.userRepository.save(user);
+    }
+
+    // Cập nhật game state
+    currentPlayer.chips -= amountToAdd;
+    currentPlayer.currentBet = newTotalBet;
+    game.pot += amountToAdd;
+    game.currentBet = newTotalBet;
+    game.hasRaiseInRound = true;
+    game.lastAggressorIndex = game.currentPlayerIndex;
+    this.setToActAfterRaise(game, playerId);
+    await this.saveGameToDatabase(game);
+
+    // Xóa turn message khi người chơi đã hành động
+    const gameKey = this.createGameKey(game.clanId, game.channelId, game.id);
+    const turnMessageId = this.turnMessageIds.get(gameKey);
+    if (turnMessageId) {
+      await this.deleteChannelMessage(
+        game.clanId,
+        game.channelId,
+        turnMessageId,
+      );
+      this.turnMessageIds.delete(gameKey);
+    }
+
+    // Xóa insufficient funds timeout nếu có
+    const timeoutKey = `insufficient_${gameKey}_${playerId}`;
+    const insufficientTimeout = this.insufficientFundsTimeouts.get(timeoutKey);
+    if (insufficientTimeout) {
+      clearTimeout(insufficientTimeout);
+      this.insufficientFundsTimeouts.delete(timeoutKey);
+    }
+    await this.clearInsufficientFundsMessage(game, playerId);
+
+    // Lịch sử hành động
+    this.addActionToHistory(game, playerId, 'raise', raiseAmount, newTotalBet);
+
+    await this.moveToNextPlayer(game);
+
+    return {
+      success: true,
+      message: `Pot Raise +${raiseAmount.toLocaleString()} 💸 (Total: ${newTotalBet.toLocaleString()} 💸)`,
+      game,
+    };
+  }
+
   async makeAllIn(
     clanId: string,
     channelId: string,
@@ -1434,6 +2223,14 @@ export class PokerService {
     const game = await this.getActiveGame(clanId, channelId, gameId);
     if (!game) {
       return { success: false, message: 'Không có game nào đang diễn ra' };
+    }
+
+    // Xoá thông báo "Game mới đã bắt đầu!" nếu còn
+    const gameKeyForStartMsg = this.createGameKey(clanId, channelId, gameId);
+    const startedMsg = this.newGameStartedMessageIds.get(gameKeyForStartMsg);
+    if (startedMsg) {
+      await this.deleteChannelMessage(clanId, channelId, startedMsg);
+      this.newGameStartedMessageIds.delete(gameKeyForStartMsg);
     }
 
     const currentPlayer = game.players[game.currentPlayerIndex];
@@ -1550,20 +2347,7 @@ export class PokerService {
       game.hasRaiseInRound = true;
       game.lastAggressorIndex = game.currentPlayerIndex;
 
-      // Debug: Log toActIds before and after setToActAfterRaise
-      console.log('Debug makeAllIn - Before setToActAfterRaise:', {
-        playerId,
-        toActIds: game.toActIds,
-        currentBet: game.currentBet,
-        newPlayerBet,
-      });
-
       this.setToActAfterRaise(game, playerId);
-
-      console.log('Debug makeAllIn - After setToActAfterRaise:', {
-        toActIds: game.toActIds,
-        toActIdsLength: game.toActIds.length,
-      });
 
       // Kiểm tra và xử lý những người chơi không đủ tiền để call all-in
       await this.handleAllInInsufficientFunds(game, playerId);
@@ -1584,18 +2368,6 @@ export class PokerService {
 
     await this.saveGameToDatabase(game);
 
-    // Xóa turn message khi người chơi đã hành động
-    const gameKey = this.createGameKey(game.clanId, game.channelId, game.id);
-    const turnMessageId = this.turnMessageIds.get(gameKey);
-    if (turnMessageId) {
-      await this.deleteChannelMessage(
-        game.clanId,
-        game.channelId,
-        turnMessageId,
-      );
-      this.turnMessageIds.delete(gameKey);
-    }
-
     // Thêm action vào history
     this.addActionToHistory(game, playerId, 'allin', allInAmount, newPlayerBet);
 
@@ -1610,7 +2382,7 @@ export class PokerService {
 
   private async moveToNextPlayer(game: Game): Promise<void> {
     const gameKey = this.createGameKey(game.clanId, game.channelId, game.id);
-    this.clearTurnTimeout(gameKey);
+    await this.clearTurnTimeout(gameKey);
 
     // 1) Nếu chỉ còn 1 người chưa fold => kết thúc hand sớm
     let activePlayers = game.players.filter((p) => !p.hasFolded);
@@ -1633,17 +2405,7 @@ export class PokerService {
       (p) => p.currentBet === game.currentBet,
     );
 
-    // Debug: Log thông tin để kiểm tra
-    console.log('Debug moveToNextPlayer:', {
-      toActIdsLength: game.toActIds.length,
-      allMatched,
-      activePlayers: activePlayers.map((p) => ({
-        name: p.name,
-        currentBet: p.currentBet,
-        chips: p.chips,
-      })),
-      allInPlayers: activePlayers.filter((p) => p.isAllIn).map((p) => p.name),
-    });
+    // Check if all players have acted
 
     if (game.toActIds.length === 0 && allMatched) {
       // Kiểm tra xem có người chơi nào all-in không
@@ -1651,14 +2413,20 @@ export class PokerService {
 
       if (allInPlayers.length > 0) {
         // Có người all-in, hiển thị kết quả ngay lập tức
-        console.log('All-in detected, showing result immediately');
         await this.handleAllInShowdown(game);
         return;
       } else {
-        // Không có all-in, chuyển round bình thường
-        console.log('No all-in, advancing to next round');
-        await this.advanceToNextRound(game);
-        return;
+        // Kiểm tra nếu đang ở round river, chuyển sang showdown
+        if (game.round === 'river') {
+          game.round = 'showdown';
+          await this.saveGameToDatabase(game);
+          await this.handleShowdown(game);
+          return;
+        } else {
+          // Không có all-in, chuyển round bình thường
+          await this.advanceToNextRound(game);
+          return;
+        }
       }
     }
 
@@ -1682,34 +2450,54 @@ export class PokerService {
       case 'preflop':
         game.round = 'flop';
 
-        await this.delay(this.REVEAL_DELAY_MS);
+        if (this.ENABLE_REVEAL_DELAY) {
+          await this.delay(this.REVEAL_DELAY_MS);
+        }
         game.burned.push(game.deck.pop()!);
         for (let i = 0; i < 3; i++) {
           const card = game.deck.pop();
           if (card) game.board.push(card);
         }
+
+        // Thiết lập lại toActIds cho round flop
+        this.setToActForNewRound(game);
         break;
 
       case 'flop':
         game.round = 'turn';
 
-        await this.delay(this.REVEAL_DELAY_MS);
+        if (this.ENABLE_REVEAL_DELAY) {
+          await this.delay(this.REVEAL_DELAY_MS);
+        }
         game.burned.push(game.deck.pop()!);
         const turnCard = game.deck.pop();
         if (turnCard) game.board.push(turnCard);
+
+        // Thiết lập lại toActIds cho round turn
+        this.setToActForNewRound(game);
         break;
 
       case 'turn':
         game.round = 'river';
 
-        await this.delay(this.REVEAL_DELAY_MS);
+        if (this.ENABLE_REVEAL_DELAY) {
+          await this.delay(this.REVEAL_DELAY_MS);
+        }
         game.burned.push(game.deck.pop()!);
         const riverCard = game.deck.pop();
         if (riverCard) game.board.push(riverCard);
+
+        // Thiết lập lại toActIds cho round river
+        this.setToActForNewRound(game);
         break;
 
       case 'river':
-        game.round = 'showdown';
+        // Không kết thúc ngay, tiếp tục round river cho đến khi tất cả người chơi đã hành động
+        // Game sẽ kết thúc khi tất cả người chơi đã hành động xong trong round river
+        break;
+
+      case 'showdown':
+        // Kết thúc game khi đã hoàn thành tất cả các round
         await this.handleShowdown(game);
         return;
 
@@ -1722,9 +2510,6 @@ export class PokerService {
       game,
       game.dealerButton,
     );
-
-    // NEW: tất cả active players cần hành động ở round mới
-    this.setToActForNewRound(game);
 
     await this.saveGameToDatabase(game);
 
@@ -1741,8 +2526,8 @@ export class PokerService {
       // 💸 Pot: ${game.pot} | Mức cược hiện tại: ${game.currentBet}`,
       //       );
     } else if (game.round === 'river') {
-      await this.endGameAfterRiver(game);
-      return;
+      // Không kết thúc ngay, tiếp tục round river
+      // Game sẽ kết thúc khi tất cả người chơi đã hành động xong
     }
 
     await this.sendPrivatePlayerCardsByRank(game);
@@ -1894,7 +2679,6 @@ export class PokerService {
         showdownMessage,
       );
     } catch (e) {
-      console.error('Showdown error:', e);
       await this.sendChannelMessage(
         game.clanId,
         game.channelId,
@@ -1921,15 +2705,12 @@ export class PokerService {
     // Kiểm tra xem game đã được xử lý chưa để tránh duplicate messages
     const gameKey = this.createGameKey(game.clanId, game.channelId, game.id);
     if (!this.activeGames.has(gameKey)) {
-      console.log(
-        'Game already processed, skipping duplicate awardPotAndRotate',
-      );
       return;
     }
 
-    // Xóa game khỏi activeGames ngay lập tức để tránh duplicate processing
-    this.activeGames.delete(gameKey);
-    this.gameInvites.delete(gameKey);
+    // Không xóa game khỏi activeGames ngay lập tức, để resetForNextHand có thể hoạt động
+    // this.activeGames.delete(gameKey);
+    // this.gameInvites.delete(gameKey);
 
     const totalWinnings = game.pot;
 
@@ -1965,6 +2746,9 @@ export class PokerService {
       `${showdownMessage || ''} 🏆 **Người thắng:** ${winnerName} với **${winningHand}**!\n` +
         `💸 Nhận được: **${totalWinnings.toLocaleString()}** token`,
     );
+
+    // Sau khi hiển thị kết quả, gọi resetForNextHand để hiển thị button continue
+    await this.resetForNextHand(game);
   }
 
   private async addMoneyToUser(
@@ -1987,32 +2771,6 @@ export class PokerService {
   }
 
   private async resetForNextHand(game: Game): Promise<void> {
-    const totalPlayers = game.players.length;
-    let nextButton = (game.dealerButton + 1) % totalPlayers;
-    let loopCount = 0;
-    while (game.players[nextButton].chips <= 0 && loopCount < totalPlayers) {
-      nextButton = (nextButton + 1) % totalPlayers;
-      loopCount++;
-    }
-    game.dealerButton = nextButton;
-
-    const canPlay = game.players.filter((p) => p.chips > 0);
-    if (canPlay.length < 2) {
-      await this.sendChannelMessage(
-        game.clanId,
-        game.channelId,
-        '🏁 Bàn kết thúc vì không đủ người còn chip.',
-      );
-      // Kết thúc game
-      game.isActive = false;
-      await this.saveGameToDatabase(game);
-
-      const gameKey = this.createGameKey(game.clanId, game.channelId, game.id);
-      this.activeGames.delete(gameKey);
-      this.gameInvites.delete(gameKey);
-      return;
-    }
-
     // Chuyển chips còn lại của tất cả người chơi về database trước khi reset
     for (const p of game.players) {
       if (p.chips > 0) {
@@ -2020,6 +2778,7 @@ export class PokerService {
       }
     }
 
+    // Reset game state
     game.board = [];
     game.burned = [];
     game.pot = 0;
@@ -2037,8 +2796,6 @@ export class PokerService {
     game.deck = this.createDeck();
     this.shuffleDeck(game.deck);
 
-    await this.saveGameToDatabase(game);
-
     // Kết thúc game sau khi có kết quả showdown
     game.isActive = false;
     await this.saveGameToDatabase(game);
@@ -2048,7 +2805,7 @@ export class PokerService {
     this.activeGames.delete(gameKey);
     this.gameInvites.delete(gameKey);
 
-    this.clearTurnTimeout(gameKey);
+    await this.clearTurnTimeout(gameKey);
     for (const player of game.players) {
       const timeoutKey = `insufficient_${gameKey}_${player.id}`;
       const insufficientTimeout =
@@ -2059,11 +2816,11 @@ export class PokerService {
       }
     }
 
-    await this.sendChannelMessage(
-      game.clanId,
-      game.channelId,
-      `🏁 **Game kết thúc!** Cảm ơn các bạn đã tham gia!`,
-    );
+    // Xóa thông tin continue game cũ trước khi tạo mới
+    this.cleanupContinueGameData(gameKey);
+
+    // Hiển thị button để người chơi chọn tiếp tục chơi ván mới
+    await this.sendContinueGameButtons(game);
   }
 
   async sendChannelMessage(
@@ -2089,6 +2846,7 @@ export class PokerService {
 
         return message?.message_id || null;
       } else {
+        console.error('❌ Channel not found:', channelId);
       }
     } catch (error) {
       console.error('❌ Lỗi gửi tin nhắn channel:', error);
@@ -2137,9 +2895,7 @@ export class PokerService {
       const channel = await clan?.channels.fetch(channelId);
       const messagesChannel = await channel?.messages.fetch(messageId);
       await messagesChannel?.delete();
-    } catch (error) {
-      console.error('❌ Lỗi xóa tin nhắn channel:', error);
-    }
+    } catch (error) {}
   }
 
   async replyChannelMessage(
@@ -2274,22 +3030,51 @@ export class PokerService {
         });
       }
 
-      // 2. RAISE BUTTON - Ẩn khi bàn có người all-in (chỉ còn call/fold)
+      // 2. RAISE BUTTONS (quick options) - Ẩn khi bàn có người all-in
       if (!hasAnyAllIn) {
-        const raiseAmount = game.betAmount; // Raise thêm số tiền bằng bet amount ban đầu
-        const totalAfterRaise = game.currentBet + raiseAmount;
-        const playerNeedsToRaise = totalAfterRaise - currentPlayer.currentBet;
+        const baseRaise = game.betAmount;
+        const totalAfterRaise1 = game.currentBet + baseRaise;
+        const need1 = totalAfterRaise1 - currentPlayer.currentBet;
 
-        if (playerNeedsToRaise > 0) {
+        if (need1 > 0) {
           buttons.push({
-            id: `poker_raise_${game.id}_${game.clanId}_${game.channelId}`,
+            id: `poker_raise1_${game.id}_${game.clanId}_${game.channelId}`,
             type: EMessageComponentType.BUTTON as any,
             component: {
-              label: `💸 Raise (+${raiseAmount})`,
+              label: `💸 Raise (+${baseRaise})`,
               style: EButtonMessageStyle.SUCCESS as any,
             },
           });
         }
+
+        const totalAfterRaise2 = game.currentBet + baseRaise * 2;
+        const need2 = totalAfterRaise2 - currentPlayer.currentBet;
+        if (need2 > 0) {
+          buttons.push({
+            id: `poker_raise2_${game.id}_${game.clanId}_${game.channelId}`,
+            type: EMessageComponentType.BUTTON as any,
+            component: {
+              label: `💸 Raise (+${baseRaise * 2})`,
+              style: EButtonMessageStyle.SUCCESS as any,
+            },
+          });
+        }
+
+        const potRaise = Math.max(baseRaise, game.pot);
+        const totalAfterPot = game.currentBet + potRaise;
+        const needPot = totalAfterPot - currentPlayer.currentBet;
+        if (needPot > 0) {
+          buttons.push({
+            id: `poker_raisepot_${game.id}_${game.clanId}_${game.channelId}`,
+            type: EMessageComponentType.BUTTON as any,
+            component: {
+              label: `🏺 Pot Raise (+${potRaise})`,
+              style: EButtonMessageStyle.PRIMARY as any,
+            },
+          });
+        }
+
+        // Bỏ nút Tùy chỉnh theo yêu cầu
       }
 
       // 3. ALL-IN BUTTON - hiển thị nếu user có amount >= 1 trong database
@@ -2344,16 +3129,7 @@ export class PokerService {
 
       const actionHistory = this.formatActionHistory(game);
 
-      // Kiểm tra xem có người chơi nào all-in không
-      const allInPlayers = game.players.filter(
-        (p) => p.isAllIn && !p.hasFolded,
-      );
-      const allInMessage =
-        allInPlayers.length > 0
-          ? `🔥 **${allInPlayers.map((p) => p.name).join(', ')} ALL-IN!** (Chỉ có thể Call hoặc Fold)\n`
-          : '';
-
-      const messageContent = `${allInMessage}👉 ${currentPlayer.name} Chọn — hành động: ${hasAnyAllIn ? 'call/fold' : 'check/call/raise/fold'} | ⏰ 30s ⚠️ **Auto FOLD nếu không click button!**
+      const messageContent = `👉 ${currentPlayer.name} Chọn — hành động: ${hasAnyAllIn ? 'call/fold' : 'check/call/raise/fold'} | ⏰ 30s ⚠️ **Auto FOLD nếu không click button!**
 👉  Lượt Tiếp: ${game.players[game.dealerButton]?.name} | SB: ${game.players[game.dealerButton]?.name} | BB: ${game.players[(game.dealerButton + 1) % game.players.length]?.name}
 💸 Pot: ${game.pot.toLocaleString('vi-VN')} | Mức cược hiện tại: ${game.currentBet.toLocaleString('vi-VN')}
 ${dealerLine}${boardDisplay}${actionHistory}
@@ -2362,37 +3138,24 @@ ${dealerLine}${boardDisplay}${actionHistory}
       const existingMessageId = this.turnMessageIds.get(gameKey);
 
       if (existingMessageId) {
-        await this.editChannelMessage(
-          game.clanId,
-          game.channelId,
-          existingMessageId,
-          messageContent,
-          components,
-        );
-      } else {
-        const messageId = await this.sendChannelMessage(
-          game.clanId,
-          game.channelId,
-          messageContent,
-          components,
-        );
+        try {
+          await this.deleteChannelMessage(
+            game.clanId,
+            game.channelId,
+            existingMessageId,
+          );
+        } catch (_) {}
+      }
 
-        // Lưu message ID để có thể xóa sau này
-        if (messageId) {
-          this.turnMessageIds.set(gameKey, messageId);
-        }
+      const newMessageId = await this.sendChannelMessage(
+        game.clanId,
+        game.channelId,
+        messageContent,
+        components,
+      );
 
-        // for (const player of game.players) {
-        //   if (player.id !== currentPlayer.id) {
-        //     const infoMessage = `⏳ Đang đến lượt ${currentPlayer.name} hành động.`;
-        //     await this.sendPrivateMessage(
-        //       player.id,
-        //       infoMessage,
-        //       game.clanId,
-        //       game.channelId,
-        //     );
-        //   }
-        // }
+      if (newMessageId) {
+        this.turnMessageIds.set(gameKey, newMessageId);
       }
 
       // Set timeout cho lượt này (30 giây)
@@ -2439,14 +3202,23 @@ ${dealerLine}${boardDisplay}${actionHistory}
     }
   }
 
-  private clearTurnTimeout(gameKey: string): void {
+  private async clearTurnTimeout(gameKey: string): Promise<void> {
     const timeout = this.turnTimeouts.get(gameKey);
     if (timeout) {
       clearTimeout(timeout);
       this.turnTimeouts.delete(gameKey);
     }
-    // Xóa turn message ID khi clear timeout
-    this.turnMessageIds.delete(gameKey);
+
+    const turnMessageId = this.turnMessageIds.get(gameKey);
+    if (turnMessageId) {
+      const parts = gameKey.split('_');
+      if (parts.length >= 3) {
+        const clanId = parts[0];
+        const channelId = parts[1];
+        await this.deleteChannelMessage(clanId, channelId, turnMessageId);
+      }
+      this.turnMessageIds.delete(gameKey);
+    }
   }
 
   private async dealCardsAndStartGame(gameKey: string): Promise<void> {
@@ -2456,6 +3228,27 @@ ${dealerLine}${boardDisplay}${actionHistory}
     }
 
     try {
+      // Khi bắt đầu chia bài, nếu có message "Game mới đã được tạo!" thì xoá đi
+      const createdMsgId = this.newGameCreatedMessageIds.get(gameKey);
+      if (createdMsgId) {
+        await this.deleteChannelMessage(
+          game.clanId,
+          game.channelId,
+          createdMsgId,
+        );
+        this.newGameCreatedMessageIds.delete(gameKey);
+      }
+
+      // Gửi thông báo "Game mới đã bắt đầu!" và lưu messageId
+      const startedMsgId = await this.sendChannelMessage(
+        game.clanId,
+        game.channelId,
+        `🎰 **Game mới đã bắt đầu!** Với ${game.players.length} người chơi.`,
+      );
+      if (startedMsgId) {
+        this.newGameStartedMessageIds.set(gameKey, startedMsgId);
+      }
+
       // Phát bài cho players
       for (let i = 0; i < 2; i++) {
         for (const player of game.players) {
@@ -2485,6 +3278,17 @@ ${dealerLine}${boardDisplay}${actionHistory}
 
       // Lưu game state
       await this.saveGameToDatabase(game);
+
+      // Xóa message "Game mới đã bắt đầu!" sau khi đã gửi bài riêng cho từng người chơi
+      const startedMsgToDelete = this.newGameStartedMessageIds.get(gameKey);
+      if (startedMsgToDelete) {
+        await this.deleteChannelMessage(
+          game.clanId,
+          game.channelId,
+          startedMsgToDelete,
+        );
+        this.newGameStartedMessageIds.delete(gameKey);
+      }
 
       // Xóa timeout
       const timeout = this.gameTimeouts.get(gameKey);
@@ -2900,139 +3704,90 @@ ${dealerLine}${boardDisplay}${actionHistory}
     game: Game,
     allInPlayerId: string,
   ): Promise<void> {
-    const activePlayers = game.players.filter(
-      (p) => !p.hasFolded && p.id !== allInPlayerId,
-    );
     const gameKey = this.createGameKey(game.clanId, game.channelId, game.id);
     const allInPlayer = game.players.find((p) => p.id === allInPlayerId);
     const allInPlayerName = allInPlayer?.name || 'Unknown';
     const nextIdx = this.findNextActorIndex(game, game.currentPlayerIndex);
     const nextActor = game.players[nextIdx];
-    const nextActorName = nextActor?.name || 'Unknown';
+    if (!nextActor) return;
 
-    for (const player of activePlayers) {
-      const callAmount = game.currentBet - player.currentBet;
+    const callAmount = game.currentBet - nextActor.currentBet;
 
-      // Kiểm tra số tiền trong database
-      const user = await this.userRepository.findOne({
-        where: { user_id: player.id },
-      });
-      const userAmount = user?.amount || 0;
+    const buttons: any[] = [];
+    buttons.push({
+      id: `poker_call_${game.id}_${game.clanId}_${game.channelId}`,
+      type: EMessageComponentType.BUTTON as any,
+      component: {
+        label: `💸 Call (${callAmount.toLocaleString('vi-VN')}) token`,
+        style: EButtonMessageStyle.PRIMARY as any,
+      },
+    });
+    buttons.push({
+      id: `poker_fold_${game.id}_${game.clanId}_${game.channelId}`,
+      type: EMessageComponentType.BUTTON as any,
+      component: {
+        label: '📄 Fold',
+        style: EButtonMessageStyle.SECONDARY as any,
+      },
+    });
 
-      if (userAmount < callAmount) {
-        const buttons: any[] = [];
+    const components = [
+      {
+        components: buttons,
+      },
+    ];
 
-        buttons.push({
-          id: `poker_call_${game.id}_${game.clanId}_${game.channelId}`,
-          type: EMessageComponentType.BUTTON as any,
-          component: {
-            label: `💸 Call (${callAmount.toLocaleString('vi-VN')}) token`,
-            style: EButtonMessageStyle.PRIMARY as any,
-          },
-        });
+    let boardDisplay = '';
+    if (game.board.length === 0 || game.round === 'preflop') {
+      boardDisplay = '🂠 Board: [ ___ ___ ___ ] (Chưa mở bài)';
+    } else if (game.round === 'flop') {
+      boardDisplay = `🂠 Board: [ ${game.board[0]} ${game.board[1]} ${game.board[2]} ]`;
+    } else if (game.round === 'turn') {
+      boardDisplay = `🂠 Board: [ ${game.board[0]} ${game.board[1]} ${game.board[2]} ${game.board[3]} ]`;
+    } else if (game.round === 'river') {
+      boardDisplay = `🂠 Board: [ ${game.board.join(' ')} ]`;
+    }
 
-        buttons.push({
-          id: `poker_fold_${game.id}_${game.clanId}_${game.channelId}`,
-          type: EMessageComponentType.BUTTON as any,
-          component: {
-            label: '📄 Fold',
-            style: EButtonMessageStyle.SECONDARY as any,
-          },
-        });
-
-        const components = [
-          {
-            components: buttons,
-          },
-        ];
-        // Gửi thông báo riêng cho người chơi không đủ tiền (dạng compact)
-        let boardDisplayIns = '';
-        if (game.board.length === 0 || game.round === 'preflop') {
-          boardDisplayIns = '🂠 Board: [ ___ ___ ___ ] (Chưa mở bài)';
-        } else if (game.round === 'flop') {
-          boardDisplayIns = `🂠 Board: [ ${game.board[0]} ${game.board[1]} ${game.board[2]} ]`;
-        } else if (game.round === 'turn') {
-          boardDisplayIns = `🂠 Board: [ ${game.board[0]} ${game.board[1]} ${game.board[2]} ${game.board[3]} ]`;
-        } else if (game.round === 'river') {
-          boardDisplayIns = `🂠 Board: [ ${game.board.join(' ')} ]`;
-        }
-
-        const compactMsg = `🔥 **${allInPlayerName} ALL-IN!** (Chỉ có thể Call hoặc Fold)\n👉 ${nextActorName} Chọn — hành động: call/fold | ⏰ 30s ⚠️ **Auto FOLD nếu không click button!**\n👉  Lượt Tiếp: ${game.players[game.dealerButton]?.name} | SB: ${game.players[game.dealerButton]?.name} | BB: ${game.players[(game.dealerButton + 1) % game.players.length]?.name}\n💸 Pot: ${game.pot.toLocaleString('vi-VN')} | Mức cược hiện tại: ${game.currentBet.toLocaleString('vi-VN')}\n${boardDisplayIns}`;
-
-        const sendMessage = await this.sendChannelMessage(
-          game.clanId,
-          game.channelId,
-          compactMsg,
-          components,
-        );
-        // Lưu message và set timeout 30s: nếu không click, auto-fold (thiếu tiền)
-        if (sendMessage) {
-          const messageKey = `insufficient_${gameKey}_${player.id}`;
-          this.insufficientFundsMessageIds.set(messageKey, sendMessage);
-          const timeoutKey = `insufficient_${gameKey}_${player.id}`;
-          const existing = this.insufficientFundsTimeouts.get(timeoutKey);
-          if (existing) {
-            clearTimeout(existing);
-          }
-          const timeout = setTimeout(() => {
-            this.handleInsufficientFundsTimeout(game, player.id);
-          }, 30000);
-          this.insufficientFundsTimeouts.set(timeoutKey, timeout);
-        }
-      } else {
-        // Người chơi có đủ tiền để call - gửi buttons bình thường
-        const buttons: any[] = [];
-
-        buttons.push({
-          id: `poker_call_${game.id}_${game.clanId}_${game.channelId}`,
-          type: EMessageComponentType.BUTTON as any,
-          component: {
-            label: `💸 Call (${callAmount.toLocaleString('vi-VN')}) token`,
-            style: EButtonMessageStyle.PRIMARY as any,
-          },
-        });
-
-        buttons.push({
-          id: `poker_fold_${game.id}_${game.clanId}_${game.channelId}`,
-          type: EMessageComponentType.BUTTON as any,
-          component: {
-            label: '📄 Fold',
-            style: EButtonMessageStyle.SECONDARY as any,
-          },
-        });
-
-        const components = [
-          {
-            components: buttons,
-          },
-        ];
-
-        // Gửi thông báo cho người chơi có đủ tiền
-        let boardDisplay = '';
-        if (game.board.length === 0 || game.round === 'preflop') {
-          boardDisplay = '🂠 Board: [ ___ ___ ___ ] (Chưa mở bài)';
-        } else if (game.round === 'flop') {
-          boardDisplay = `🂠 Board: [ ${game.board[0]} ${game.board[1]} ${game.board[2]} ]`;
-        } else if (game.round === 'turn') {
-          boardDisplay = `🂠 Board: [ ${game.board[0]} ${game.board[1]} ${game.board[2]} ${game.board[3]} ]`;
-        } else if (game.round === 'river') {
-          boardDisplay = `🂠 Board: [ ${game.board.join(' ')} ]`;
-        }
-
-        const allInHeader = `🔥 **${allInPlayerName} ALL-IN!** (Chỉ có thể Call hoặc Fold)\n`;
-        const messageContent = `${allInHeader}👉 ${nextActorName} Chọn — hành động: call/fold | ⏰ 30s ⚠️ **Auto FOLD nếu không click button!**
-👉  Lượt Tiếp: ${game.players[game.dealerButton]?.name} | SB: ${game.players[game.dealerButton]?.name} | BB: ${game.players[(game.dealerButton + 1) % game.players.length]?.name}
+    const header = `🔥 **${allInPlayerName} ALL-IN!** (Chỉ có thể Call hoặc Fold)\n`;
+    const messageContent = `${header}👉 ${nextActor.name} Chọn — hành động: call/fold | ⏰ 30s ⚠️ **Auto FOLD nếu không click button!**
 💸 Pot: ${game.pot.toLocaleString('vi-VN')} | Mức cược hiện tại: ${game.currentBet.toLocaleString('vi-VN')}
 ${boardDisplay}`;
 
-        await this.sendChannelMessage(
+    const existingMessageId = this.turnMessageIds.get(gameKey);
+    if (existingMessageId) {
+      try {
+        await this.editChannelMessage(
+          game.clanId,
+          game.channelId,
+          existingMessageId,
+          messageContent,
+          components,
+        );
+      } catch (_) {
+        const newId = await this.sendChannelMessage(
           game.clanId,
           game.channelId,
           messageContent,
           components,
         );
+        if (newId) this.turnMessageIds.set(gameKey, newId);
       }
+    } else {
+      const newId = await this.sendChannelMessage(
+        game.clanId,
+        game.channelId,
+        messageContent,
+        components,
+      );
+      if (newId) this.turnMessageIds.set(gameKey, newId);
     }
+
+    const existingTurnTimeout = this.turnTimeouts.get(gameKey);
+    if (existingTurnTimeout) clearTimeout(existingTurnTimeout);
+    const turnTimeout = setTimeout(async () => {
+      await this.handleTurnTimeout(game, nextActor.id);
+    }, this.TURN_TIMEOUT);
+    this.turnTimeouts.set(gameKey, turnTimeout);
   }
 
   // Xử lý khi hết timeout cho người chơi không đủ tiền
@@ -3100,7 +3855,6 @@ ${boardDisplay}`;
 
     // Kiểm tra xem game đã được xử lý chưa để tránh duplicate processing
     if (!this.activeGames.has(gameKey)) {
-      console.log('Game already processed, skipping checkAndContinueGame');
       return;
     }
 
@@ -3109,7 +3863,7 @@ ${boardDisplay}`;
     if (activePlayers.length === 1) {
       const winner = activePlayers[0];
       // Cleanup turn and insufficient-funds messages before awarding
-      this.clearTurnTimeout(gameKey);
+      await this.clearTurnTimeout(gameKey);
       const turnMessageId = this.turnMessageIds.get(gameKey);
       if (turnMessageId) {
         await this.deleteChannelMessage(
@@ -3138,9 +3892,17 @@ ${boardDisplay}`;
         await this.handleAllInShowdown(game);
         return;
       } else {
-        // Không có all-in, chuyển round bình thường
-        await this.advanceToNextRound(game);
-        return;
+        // Kiểm tra nếu đang ở round river, chuyển sang showdown
+        if (game.round === 'river') {
+          game.round = 'showdown';
+          await this.saveGameToDatabase(game);
+          await this.handleShowdown(game);
+          return;
+        } else {
+          // Không có all-in, chuyển round bình thường
+          await this.advanceToNextRound(game);
+          return;
+        }
       }
     }
 
@@ -3164,6 +3926,17 @@ ${boardDisplay}`;
 
   private async handleAllInShowdown(game: Game): Promise<void> {
     try {
+      const gameKey = this.createGameKey(game.clanId, game.channelId, game.id);
+      const turnMessageId = this.turnMessageIds.get(gameKey);
+      if (turnMessageId) {
+        await this.deleteChannelMessage(
+          game.clanId,
+          game.channelId,
+          turnMessageId,
+        );
+        this.turnMessageIds.delete(gameKey);
+      }
+
       // Mở hết các lá bài còn lại trước khi showdown
       await this.revealRemainingBoard(game);
       await this.saveGameToDatabase(game);

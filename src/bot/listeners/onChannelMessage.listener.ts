@@ -9,7 +9,6 @@ export class ListenerChannelMessage {
 
   @OnEvent(Events.ChannelMessage)
   async handleCommand(message: ChannelMessage) {
-    console.log('🔍 handleCommand message:', message);
     if (message.code) return;
     try {
       const content = message.content.t;
@@ -25,7 +24,7 @@ export class ListenerChannelMessage {
         }
       }
     } catch (e) {
-      console.log(e);
+      // Error handling
     }
   }
 }

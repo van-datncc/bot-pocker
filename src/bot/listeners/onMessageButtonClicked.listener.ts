@@ -12,7 +12,7 @@ export class ListenerMessageButtonClicked {
   ) {}
 
   @OnEvent(Events.MessageButtonClicked)
-  async hanndleButtonForm(data) {
+  async handleButtonForm(data) {
     try {
       const args = data.button_id.split('_');
       const buttonConfirmType = args[0];
@@ -28,7 +28,7 @@ export class ListenerMessageButtonClicked {
           break;
       }
     } catch (error) {
-      console.log('❌ hanndleButtonForm ERROR', error);
+      // Error handling
     }
   }
 
@@ -56,6 +56,15 @@ export class ListenerMessageButtonClicked {
         case 'raise':
           await this.handlePokerRaise(data);
           break;
+        case 'raise1':
+          await this.handlePokerRaiseQuick(data, 1);
+          break;
+        case 'raise2':
+          await this.handlePokerRaiseQuick(data, 2);
+          break;
+        case 'raisepot':
+          await this.handlePokerRaiseQuick(data, 'pot' as any);
+          break;
         case 'check':
           await this.handlePokerCheck(data);
           break;
@@ -65,12 +74,15 @@ export class ListenerMessageButtonClicked {
         case 'fold':
           await this.handlePokerFold(data);
           break;
+        case 'continue':
+          await this.handlePokerContinue(data);
+          break;
 
         default:
           break;
       }
     } catch (error) {
-      console.log('❌ ERROR handlePoker', error);
+      // Error handling
     }
   }
 
@@ -105,41 +117,7 @@ export class ListenerMessageButtonClicked {
         }
       }
     } catch (error) {
-      console.log('❌ ERROR handlePokerJoin:', error);
-    }
-  }
-
-  async handlePokerDecline(data) {
-    try {
-      const gameId = this.extractGameIdFromData(data);
-      if (!gameId) {
-        return;
-      }
-
-      const invite = this.pokerService.getGameInvite(gameId);
-      if (
-        !invite ||
-        !invite.mentionedUsers.some((u) => u.idUser === data.user_id)
-      ) {
-        return;
-      }
-
-      const result = await this.pokerService.handleButtonClick(
-        data.user_id,
-        'poker_decline',
-        gameId,
-        data.channel_id,
-        data.message_id,
-        data.clan_id,
-      );
-
-      if (result.success) {
-        if (result.shouldUpdate) {
-          await this.updateInviteMessage(data, gameId);
-        }
-      }
-    } catch (error) {
-      console.log('❌ ERROR handlePokerDecline:', error);
+      // Error handling
     }
   }
 
@@ -178,7 +156,7 @@ export class ListenerMessageButtonClicked {
         userId,
       );
     } catch (error) {
-      console.log('❌ ERROR handlePokerCall:', error);
+      // Error handling
     }
   }
 
@@ -218,7 +196,7 @@ export class ListenerMessageButtonClicked {
       if (result.success) {
       }
     } catch (error) {
-      console.log('❌ ERROR handlePokerCheck:', error);
+      // Error handling
     }
   }
 
@@ -258,9 +236,70 @@ export class ListenerMessageButtonClicked {
       if (result.success) {
       }
     } catch (error) {
-      console.log('❌ ERROR handlePokerRaise:', error);
+      // Error handling
     }
   }
+
+  // Quick raise: +1x bet, +2x bet, +pot
+  async handlePokerRaiseQuick(data, type: 1 | 2 | 'pot') {
+    try {
+      let clanId = data.clan_id;
+      let channelId = data.channel_id;
+      if (!clanId || !channelId) {
+        const parts = data.button_id.split('_');
+        if (parts.length >= 5) {
+          clanId = parts[parts.length - 2];
+          channelId = parts[parts.length - 1];
+        }
+      }
+
+      const userId = data.user_id;
+      if (!clanId || !channelId) {
+        return;
+      }
+
+      const gameId = this.extractGameIdFromData(data);
+      if (!gameId) {
+        return;
+      }
+
+      if (type === 1) {
+        await this.pokerService.makeRaiseByBetAmount(
+          clanId,
+          channelId,
+          gameId,
+          data.message_id,
+          userId,
+        );
+        return;
+      }
+
+      if (type === 2) {
+        await this.pokerService.makeRaiseByMultiplier(
+          clanId,
+          channelId,
+          gameId,
+          data.message_id,
+          userId,
+          2,
+        );
+        return;
+      }
+
+      // pot
+      await this.pokerService.makeRaiseByPot(
+        clanId,
+        channelId,
+        gameId,
+        data.message_id,
+        userId,
+      );
+    } catch (error) {
+      // Error handling
+    }
+  }
+
+  // Đã bỏ hành động Tùy chỉnh theo yêu cầu
 
   // Button: All-in
   async handlePokerAllIn(data) {
@@ -295,7 +334,7 @@ export class ListenerMessageButtonClicked {
         userId,
       );
     } catch (error) {
-      console.log('❌ ERROR handlePokerAllIn:', error);
+      // Error handling
     }
   }
 
@@ -331,7 +370,7 @@ export class ListenerMessageButtonClicked {
         data.message_id,
       );
     } catch (error) {
-      console.log('❌ ERROR handlePokerFold:', error);
+      // Error handling
     }
   }
 
@@ -341,21 +380,12 @@ export class ListenerMessageButtonClicked {
       if (data.button_id) {
         const parts = data.button_id.split('_');
 
-        if (parts.length >= 3 && parts[0] === 'poker') {
-          // parts[0] = 'poker'
-          // parts[1] = 'join' hoặc 'decline' hoặc 'call', 'check', 'allin'
-          // parts[2] = gameId (có thể là poker_${timestamp})
-          // parts[3] = clanId
-          // parts[4] = channelId
-
-          // Nếu gameId có format poker_${timestamp}, cần lấy cả 2 phần
-          if (parts[2] === 'poker' && parts.length >= 4) {
-            const gameId = `${parts[2]}_${parts[3]}`;
-
-            return gameId;
-          } else {
-            return parts[2];
-          }
+        if (parts.length >= 5 && parts[0] === 'poker') {
+          // Format chuẩn: poker_<action>_<gameId_with_underscores>_<clanId>_<channelId>
+          // Khôi phục gameId bằng cách nối các phần từ index 2 đến phần tử áp chót thứ 2
+          const gameIdParts = parts.slice(2, parts.length - 2);
+          const gameId = gameIdParts.join('_');
+          return gameId;
         }
       }
 
@@ -419,7 +449,7 @@ export class ListenerMessageButtonClicked {
 
       // TODO: Update actual message
     } catch (error) {
-      console.log('❌ Error updating invite message:', error);
+      // Error handling
     }
   }
 
@@ -435,7 +465,69 @@ export class ListenerMessageButtonClicked {
         `🎯 Bài đã được phát cho tất cả người chơi!\n` +
         `💡 Sử dụng lệnh \`/poker status\` để xem trạng thái game`;
     } catch (error) {
-      console.log('❌ Error notifying game started:', error);
+      // Error handling
+    }
+  }
+
+  // Button: Continue game
+  async handlePokerContinue(data) {
+    try {
+      let clanId = data.clan_id;
+      let channelId = data.channel_id;
+
+      if (!clanId || !channelId) {
+        const parts = data.button_id.split('_');
+        if (parts.length >= 5) {
+          clanId = parts[parts.length - 2];
+          channelId = parts[parts.length - 1];
+        }
+      }
+
+      const userId = data.user_id;
+
+      if (!clanId || !channelId) {
+        return;
+      }
+
+      const gameId = this.extractGameIdFromData(data);
+      if (!gameId) {
+        return;
+      }
+
+      await this.pokerService.continueGame(clanId, channelId, gameId, userId);
+    } catch (error) {
+      // Error handling
+    }
+  }
+
+  // Button: Decline game
+  async handlePokerDecline(data) {
+    try {
+      let clanId = data.clan_id;
+      let channelId = data.channel_id;
+
+      if (!clanId || !channelId) {
+        const parts = data.button_id.split('_');
+        if (parts.length >= 5) {
+          clanId = parts[parts.length - 2];
+          channelId = parts[parts.length - 1];
+        }
+      }
+
+      const userId = data.user_id;
+
+      if (!clanId || !channelId) {
+        return;
+      }
+
+      const gameId = this.extractGameIdFromData(data);
+      if (!gameId) {
+        return;
+      }
+
+      await this.pokerService.declineGame(clanId, channelId, gameId, userId);
+    } catch (error) {
+      // Error handling
     }
   }
 }

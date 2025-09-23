@@ -43,7 +43,7 @@ export class BotGateway {
 
   initEvent() {
     this.client.onWebrtcSignalingFwd((data) => {
-      console.log('handlewebrtcsignalingfwd', data);
+      // Handle webrtc signaling
     });
 
     this.client.onTokenSend((data: TokenSentEvent) => {
@@ -184,7 +184,7 @@ export class BotGateway {
     });
 
     this.client.onRoleAssign((data: RoleAssignedEvent) => {
-      console.log(data);
+      // Handle role assign
     });
 
     this.client.onChannelMessage(async (message) => {
@@ -205,7 +205,7 @@ export class BotGateway {
           await this.extendersService.addDBUser(user, '', '');
         }
       } catch (e) {
-        console.log(e);
+        // Error handling
       }
       this.eventEmitter.emit(Events.ChannelMessage, message);
     });
