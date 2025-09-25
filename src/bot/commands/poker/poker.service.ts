@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { Code, Repository } from 'typeorm';
 import { PokerGame } from '../../models/poker.entity';
 import { User } from '../../models/user.entity';
 import { MezonClientService } from '../../../mezon/services/mezon-client.service';
@@ -232,6 +232,27 @@ export class PokerService {
       }, 15000);
 
       this.continueGameTimeouts.set(gameKey, timeout);
+
+      // Thông báo riêng cho người chơi không đủ số dư để tham gia tiếp
+      try {
+        for (const p of game.players) {
+          if (!p?.id) continue;
+          const u = await this.userRepository.findOne({
+            where: { user_id: p.id },
+          });
+          const amount = u?.amount || 0;
+          if (amount < game.betAmount) {
+            await this.sendPrivateMessage(
+              p.id,
+              `⚠️ Bạn không đủ số dư để tham gia tiếp ván.\nCần: ${game.betAmount.toLocaleString('vi-VN')} • Hiện có: ${amount.toLocaleString('vi-VN')}`,
+              game.clanId,
+              game.channelId,
+            );
+          }
+        }
+      } catch (e) {
+        // ignore notify errors
+      }
     } else {
       console.error('❌ Failed to send continue game message');
     }
@@ -357,6 +378,22 @@ export class PokerService {
 
       // Thêm người chơi vào danh sách accept (cho phép bất kỳ user trong channel)
       const acceptedPlayers = this.continueGamePlayers.get(gameKey);
+
+      // Kiểm tra số dư trước khi cho phép tham gia
+      const userForJoin = await this.userRepository.findOne({
+        where: { user_id: playerId },
+      });
+      const currentAmount = userForJoin?.amount || 0;
+      if (currentAmount < gameInfo.betAmount) {
+        await this.sendPrivateMessage(
+          playerId,
+          `⚠️ Bạn không đủ số dư để tham gia ván tiếp theo.\nCần: ${gameInfo.betAmount.toLocaleString('vi-VN')} • Hiện có: ${currentAmount.toLocaleString('vi-VN')}`,
+          clanId,
+          channelId,
+        );
+        return;
+      }
+
       acceptedPlayers?.add(playerId);
 
       // Trừ tiền ngay khi người dùng bấm tham gia nếu chưa trừ
@@ -588,15 +625,6 @@ export class PokerService {
       pokerGame.creatorId = players[0].id;
       pokerGame.isActive = true;
       pokerGame.gameState = newGame as any;
-
-      // Trừ tiền từ database của tất cả người chơi trước khi bắt đầu ván mới
-      const playerIds = players.map((p: any) => p.id);
-      const deductResult = await this.deductPlayersFunds(playerIds, betAmount);
-      if (!deductResult.success) {
-        throw new Error(
-          deductResult.message || 'Failed to deduct player funds',
-        );
-      }
 
       await this.pokerGameRepository.save(pokerGame);
 
@@ -1251,7 +1279,7 @@ export class PokerService {
       const player = {
         id,
         name: displayName,
-        chips: betAmount, // Use bet amount as starting chips
+        chips: 0, // Plan A: chips = 0; tiền buy-in đi thẳng vào pot
         seat: index,
         hole: [],
         hasFolded: false,
@@ -1262,9 +1290,6 @@ export class PokerService {
       players.push(player);
     }
 
-    // Tính pot ban đầu = tổng tiền cược của tất cả người chơi
-    const initialPot = playerIds.length * betAmount;
-
     const game: Game = {
       id: gameId,
       clanId,
@@ -1274,7 +1299,7 @@ export class PokerService {
       deck,
       burned: [],
       board: [],
-      pot: initialPot, // Pot bằng tổng tiền cược của tất cả người chơi
+      pot: playerIds.length * betAmount, // Plan A: pot khởi tạo = tổng buy-in
       currentBet: 0,
       round: 'waiting', // Chờ phát bài
       dealerButton: 0,
@@ -1442,8 +1467,7 @@ export class PokerService {
       await this.userRepository.save(user);
     }
 
-    // Thực hiện raise
-    currentPlayer.chips -= amountToAdd;
+    // Thực hiện raise (Plan A: trừ trực tiếp DB, không đụng chips)
     currentPlayer.currentBet = toTotal;
     game.pot += amountToAdd;
     game.currentBet = toTotal;
@@ -1607,8 +1631,7 @@ export class PokerService {
       await this.userRepository.save(user);
     }
 
-    // Thực hiện call
-    currentPlayer.chips -= amountToCall; // Trừ tiền từ chips
+    // Thực hiện call (Plan A: trừ trực tiếp DB, không đụng chips)
     currentPlayer.currentBet += amountToCall;
     game.pot += amountToCall;
 
@@ -1907,7 +1930,7 @@ export class PokerService {
       await this.userRepository.save(user);
     }
 
-    currentPlayer.chips -= amountToAdd; // Trừ tiền từ chips
+    // Plan A: trừ trực tiếp DB, không đụng chips
     currentPlayer.currentBet = newTotalBet;
     game.pot += amountToAdd;
     game.currentBet = newTotalBet;
@@ -1991,7 +2014,7 @@ export class PokerService {
       await this.userRepository.save(user);
     }
 
-    currentPlayer.chips -= amountToAdd;
+    // Plan A: trừ trực tiếp DB, không đụng chips
     currentPlayer.currentBet = newTotalBet;
     game.pot += amountToAdd;
     game.currentBet = newTotalBet;
@@ -2065,8 +2088,7 @@ export class PokerService {
       await this.userRepository.save(user);
     }
 
-    // Cập nhật game state
-    currentPlayer.chips -= amountToAdd;
+    // Cập nhật game state (Plan A: không đụng chips)
     currentPlayer.currentBet = newTotalBet;
     game.pot += amountToAdd;
     game.currentBet = newTotalBet;
@@ -2170,8 +2192,7 @@ export class PokerService {
       await this.userRepository.save(user);
     }
 
-    // Cập nhật game state
-    currentPlayer.chips -= amountToAdd;
+    // Cập nhật game state (Plan A: không đụng chips)
     currentPlayer.currentBet = newTotalBet;
     game.pot += amountToAdd;
     game.currentBet = newTotalBet;
@@ -2714,18 +2735,10 @@ export class PokerService {
 
     const totalWinnings = game.pot;
 
+    // Plan A: Trả tiền thắng trực tiếp vào DB, không qua chips
     for (const player of game.players) {
       if (winnerIds.includes(player.id)) {
-        // Nếu người chơi all-in, tiền thắng sẽ được cộng trực tiếp vào database
-        // Nếu không all-in, cộng vào chips trước, sau đó chuyển về database
-        if (player.isAllIn) {
-          await this.addMoneyToUser(player.id, totalWinnings);
-        } else {
-          const oldChips = player.chips;
-          player.chips += totalWinnings;
-          await this.addMoneyToUser(player.id, totalWinnings);
-        }
-
+        await this.addMoneyToUser(player.id, totalWinnings);
         break;
       }
     }
@@ -2771,14 +2784,7 @@ export class PokerService {
   }
 
   private async resetForNextHand(game: Game): Promise<void> {
-    // Chuyển chips còn lại của tất cả người chơi về database trước khi reset
-    for (const p of game.players) {
-      if (p.chips > 0) {
-        await this.addMoneyToUser(p.id, p.chips);
-      }
-    }
-
-    // Reset game state
+    // Plan A: Không cash-out chips (chips luôn 0); chỉ reset state
     game.board = [];
     game.burned = [];
     game.pot = 0;
@@ -2828,6 +2834,8 @@ export class PokerService {
     channelId: string,
     content: string,
     components?: any[],
+    user_id?: string,
+    user_name?: string,
   ): Promise<string | null> {
     try {
       const client = this.mezonClientService.getClient();
@@ -2842,6 +2850,23 @@ export class PokerService {
         messagePayload.mk = [
           { type: EMarkdownType.PRE, s: 0, e: content.length },
         ];
+        messagePayload.allow_mentions = true;
+
+        console.log('user_id', user_id);
+        if (user_id) {
+          messagePayload.mentions = [
+            {
+              user_id: user_id,
+              s: content.indexOf(`@${user_name}`),
+              e: content.length,
+            },
+          ];
+          messagePayload.allow_mentions = true;
+          messagePayload.allow_user_mentions = true;
+          messagePayload.mode = 2;
+          messagePayload.code = 0;
+        }
+
         const message = await (channel as any).send(messagePayload);
 
         return message?.message_id || null;
@@ -3032,11 +3057,19 @@ export class PokerService {
 
       // 2. RAISE BUTTONS (quick options) - Ẩn khi bàn có người all-in
       if (!hasAnyAllIn) {
+        // Lấy số dư DB để ẩn các nút raise khi không đủ tiền
+        let userAmountForButtons = 0;
+        try {
+          const dbUserForButtons = await this.userRepository.findOne({
+            where: { user_id: currentPlayer.id },
+          });
+          userAmountForButtons = dbUserForButtons?.amount || 0;
+        } catch (_) {}
         const baseRaise = game.betAmount;
         const totalAfterRaise1 = game.currentBet + baseRaise;
         const need1 = totalAfterRaise1 - currentPlayer.currentBet;
 
-        if (need1 > 0) {
+        if (need1 > 0 && userAmountForButtons >= need1) {
           buttons.push({
             id: `poker_raise1_${game.id}_${game.clanId}_${game.channelId}`,
             type: EMessageComponentType.BUTTON as any,
@@ -3049,7 +3082,7 @@ export class PokerService {
 
         const totalAfterRaise2 = game.currentBet + baseRaise * 2;
         const need2 = totalAfterRaise2 - currentPlayer.currentBet;
-        if (need2 > 0) {
+        if (need2 > 0 && userAmountForButtons >= need2) {
           buttons.push({
             id: `poker_raise2_${game.id}_${game.clanId}_${game.channelId}`,
             type: EMessageComponentType.BUTTON as any,
@@ -3063,7 +3096,8 @@ export class PokerService {
         const potRaise = Math.max(baseRaise, game.pot);
         const totalAfterPot = game.currentBet + potRaise;
         const needPot = totalAfterPot - currentPlayer.currentBet;
-        if (needPot > 0) {
+        // Ẩn nút Raise Pot nếu số dư không đủ
+        if (needPot > 0 && userAmountForButtons >= needPot) {
           buttons.push({
             id: `poker_raisepot_${game.id}_${game.clanId}_${game.channelId}`,
             type: EMessageComponentType.BUTTON as any,
@@ -3129,7 +3163,7 @@ export class PokerService {
 
       const actionHistory = this.formatActionHistory(game);
 
-      const messageContent = `👉 ${currentPlayer.name} Chọn — hành động: ${hasAnyAllIn ? 'call/fold' : 'check/call/raise/fold'} | ⏰ 30s ⚠️ **Auto FOLD nếu không click button!**
+      const messageContent = `👉 @${currentPlayer.name} Chọn — hành động: ${hasAnyAllIn ? 'call/fold' : 'check/call/raise/fold'} | ⏰ 30s ⚠️ **Auto FOLD nếu không click button!**
 👉  Lượt Tiếp: ${game.players[game.dealerButton]?.name} | SB: ${game.players[game.dealerButton]?.name} | BB: ${game.players[(game.dealerButton + 1) % game.players.length]?.name}
 💸 Pot: ${game.pot.toLocaleString('vi-VN')} | Mức cược hiện tại: ${game.currentBet.toLocaleString('vi-VN')}
 ${dealerLine}${boardDisplay}${actionHistory}
@@ -3152,6 +3186,8 @@ ${dealerLine}${boardDisplay}${actionHistory}
         game.channelId,
         messageContent,
         components,
+        currentPlayer.id,
+        currentPlayer.name,
       );
 
       if (newMessageId) {
@@ -3709,6 +3745,8 @@ ${dealerLine}${boardDisplay}${actionHistory}
     const allInPlayerName = allInPlayer?.name || 'Unknown';
     const nextIdx = this.findNextActorIndex(game, game.currentPlayerIndex);
     const nextActor = game.players[nextIdx];
+
+    console.log('nextActor', nextActor);
     if (!nextActor) return;
 
     const callAmount = game.currentBet - nextActor.currentBet;
@@ -3764,11 +3802,13 @@ ${boardDisplay}`;
           components,
         );
       } catch (_) {
+        console.log('nextActorid', nextActor.id);
         const newId = await this.sendChannelMessage(
           game.clanId,
           game.channelId,
           messageContent,
           components,
+          nextActor.id,
         );
         if (newId) this.turnMessageIds.set(gameKey, newId);
       }
@@ -3778,6 +3818,7 @@ ${boardDisplay}`;
         game.channelId,
         messageContent,
         components,
+        nextActor.id,
       );
       if (newId) this.turnMessageIds.set(gameKey, newId);
     }
@@ -3822,6 +3863,8 @@ ${boardDisplay}`;
         currentGame.clanId,
         currentGame.channelId,
         `⏰ **${player.name}** hết thời gian và không đủ tiền để call - tự động fold!`,
+        undefined,
+        playerId,
       );
 
       await this.saveGameToDatabase(currentGame);
