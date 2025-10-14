@@ -9,7 +9,7 @@ export class ListenerChannelMessage {
 
   @OnEvent(Events.ChannelMessage)
   async handleCommand(message: ChannelMessage) {
-    if (message.code) return;
+    console.log('message', message);
     try {
       const content = message.content.t;
       if (typeof content == 'string' && content.trim()) {
