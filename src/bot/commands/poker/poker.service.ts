@@ -750,8 +750,7 @@ export class PokerService {
       if (dbUser?.username) return dbUser.username;
 
       const client = this.mezonClientService.getClient();
-      const clan = client.clans.get(clanId);
-      const mezonUser = await clan?.users.fetch(playerId as any);
+      const mezonUser = await client.users.fetch(playerId as any);
       const displayName =
         (mezonUser as any)?.display_name || (mezonUser as any)?.username;
       if (displayName) return displayName;
@@ -1245,10 +1244,8 @@ export class PokerService {
             } else {
               // Fallback to Mezon API
               const client = this.mezonClientService.getClient();
-              const clan = client.clans.get(clanId);
-
-              if (clan?.users?.fetch) {
-                const user = await clan.users.fetch(id);
+              if (client.users?.fetch) {
+                const user = await client.users.fetch(id);
 
                 if (user) {
                   displayName = (user.display_name ||
@@ -1260,10 +1257,8 @@ export class PokerService {
           } catch (dbError) {
             // Fallback to Mezon API
             const client = this.mezonClientService.getClient();
-            const clan = client.clans.get(clanId);
-
-            if (clan?.users?.fetch) {
-              const user = await clan.users.fetch(id);
+            if (client.users?.fetch) {
+              const user = await client.users.fetch(id);
               if (user) {
                 displayName = (user.display_name ||
                   user.username ||

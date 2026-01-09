@@ -44,8 +44,7 @@ export class ListenerTokenSend extends BaseQueueProcessor<TokenSentEvent> {
     }
 
     try {
-      const clan = this.client.clans.get('0');
-      const mezonUser = await clan?.users.fetch(tokenEvent.sender_id as string);
+      const mezonUser = await this.client.users.fetch(tokenEvent.sender_id as string);
       if (!mezonUser) {
         return;
       }
@@ -100,8 +99,7 @@ export class ListenerTokenSend extends BaseQueueProcessor<TokenSentEvent> {
           amount: amount,
         };
 
-        const clan = this.client.clans.get('0');
-        const mezonUser = await clan?.users.fetch(
+        const mezonUser = await this.client.users.fetch(
           tokenEvent.sender_id as string,
         );
         const successMessage = `💸Nạp không thành công ! ${amount.toLocaleString('vi-VN')}  token  sẽ được hoàn lại`;
